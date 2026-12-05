@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import db, llm, parsers, report
+from . import db, llm, parsers, prompts, report
 
 STATIC_DIR = db.BASE_DIR / "static"
 CATS = {"manual": "说明书", "label": "标签"}
@@ -278,10 +278,46 @@ class FileSel(BaseModel):
 
 class CheckIn(BaseModel):
     category: str
-    standard_id: int
+    standard_id: int | None = None
+    standard_ids: list[int] = []
     files: list[FileSel]
     mode: str = "vision"
+    order_no: str
     project: str = ""
+    spellcheck: bool = False
+    parent_id: int | None = None
+
+
+def _eff_status(item):
+    return item.get("manual_status") or item["status"]
+
+
+def _build_prev_context(prev: dict) -> str:
+    res = prev.get("result") or {}
+    items = res.get("items") or []
+    fails = [x for x in items if _eff_status(x) in ("FAIL", "PARTIAL")]
+    passed = [x for x in items if _eff_status(x) == "PASS"]
+    lines = [
+        f"# 上一轮核查对比基准（第 {prev.get('round') or 1} 轮，核查时间：{prev.get('created_at')}，文件：{'、'.join(prev.get('files') or [])}）",
+        "## 一、上一轮通知客户整改的不符合（FAIL）/ 不完整（PARTIAL）项清单（本次必须逐条验证是否修改到位）：",
+    ]
+    if fails:
+        for i, x in enumerate(fails, 1):
+            st = _eff_status(x)
+            lines.append(
+                f"{i}. 条款 {x.get('clause')} | 上轮判定：{st}\n"
+                f"   - 要求简述：{x.get('requirement_cn')}\n"
+                f"   - 上轮指出缺失点：{x.get('gap_analysis')}\n"
+                f"   - 上轮文件原文：{x.get('manual_quote') or '（未找到）'}\n"
+                f"   - 标准原文：{x.get('standard_text')}"
+            )
+    else:
+        lines.append("（上一轮无不符合或不完整项；请重点对比新版文件与上一轮的异同点，确认未误删原有合格内容。）")
+    if passed:
+        lines.append("\n## 二、上一轮已符合（PASS）条款摘要（供核查新版是否有误删或改动回归）：")
+        for x in passed:
+            lines.append(f"- {x.get('clause')}（{x.get('location')}）：{(x.get('manual_quote') or x.get('requirement_cn') or '')[:160]}")
+    return "\n".join(lines)
 
 
 def _hist_out(r):
@@ -289,6 +325,19 @@ def _hist_out(r):
     r["result"] = json.loads(r["result"]) if r.get("result") else None
     r["files"] = json.loads(r["files"] or "[]")
     r["page_ranges"] = json.loads(r["page_ranges"] or "{}")
+    sids = json.loads(r.get("standard_ids") or "[]")
+    if not sids and r.get("standard_id"):
+        sids = [r["standard_id"]]
+    r["standard_ids"] = sids
+    if not r.get("standard_content") and sids:
+        stds = [db.one("SELECT code,content FROM standards WHERE id=?", (sid,)) for sid in sids]
+        stds = [s for s in stds if s]
+        if len(stds) == 1:
+            r["standard_content"] = stds[0]["content"]
+        elif len(stds) > 1:
+            r["standard_content"] = "\n\n".join(f"=== 标准：{s['code']} ===\n{s['content'].strip()}" for s in stds)
+        else:
+            r["standard_content"] = ""
     return r
 
 
@@ -296,14 +345,37 @@ def _hist_out(r):
 def run_check(body: CheckIn):
     """同步函数：FastAPI 会放到线程池执行，长时间 LLM 调用不阻塞其他请求。"""
     _check_cat(body.category)
+    order_no = (body.order_no or "").strip()
+    if not order_no:
+        raise HTTPException(400, "请输入单号（例如：CZHL2611019425SP）")
     cfg = db.one("SELECT * FROM api_configs WHERE is_active=1")
     if not cfg:
         raise HTTPException(400, "请先在【API 设置】中添加并启用一个 API 配置")
     if not cfg["model"]:
         raise HTTPException(400, "请先在页面顶部选择要使用的模型")
-    std = _get_std(body.standard_id)
+    sids = list(dict.fromkeys([sid for sid in (body.standard_ids or []) if sid] + ([body.standard_id] if body.standard_id else [])))
+    if not sids:
+        raise HTTPException(400, "请至少选择一个核查依据标准")
+    stds = [_get_std(sid) for sid in sids]
+    std_name = " + ".join(s["code"] for s in stds)
+    std_content = (stds[0]["content"] if len(stds) == 1
+                   else "\n\n".join(f"=== 标准：{s['code']} ===\n{s['content'].strip()}" for s in stds))
     if not body.files:
         raise HTTPException(400, "请先上传待核查文件")
+
+    prev = None
+    if body.parent_id is not None:
+        prev = _get_hist(body.parent_id)
+        if prev["category"] != body.category:
+            raise HTTPException(400, "复查类别与基准记录不一致")
+        if prev.get("order_no"):
+            order_no = prev["order_no"]
+
+    order_no = db.upsert_order(order_no, body.project)
+    max_r = db.one("SELECT COALESCE(MAX(round), 0) AS r FROM history WHERE order_no=? COLLATE NOCASE AND category=?",
+                   (order_no, body.category))
+    round_no = (max_r["r"] if max_r else 0) + 1
+
     vision = body.mode != "text"
     files = [{"path": _upload_path(f.id), "name": _upload_path(f.id).name, "range": f.range} for f in body.files]
 
@@ -312,33 +384,118 @@ def run_check(body: CheckIn):
     except ValueError as e:
         raise HTTPException(400, str(e))
 
-    header = (f"# 依据标准：{std['code']}\n\n## 标准条款原文（唯一核查依据）\n{std['content']}\n\n"
-              f"# 待核查文件（{CATS[body.category]}）\n共 {len(files)} 个文件："
-              f"{'、'.join(f['name'] for f in files)}。" + (f"共发送图片 {n_img} 张。" if vision else ""))
-    tail = "\n\n请严格依据上述标准原文逐条核查，并只输出系统提示要求的 JSON。"
+    prev_block = ("\n\n" + _build_prev_context(prev)) if prev else ""
+    multi_hint = ("\n（注意：本次同时依据多个标准进行核查，请在每个条目的 clause 字段前注明所属标准号，例如“20957-1 5.16 j)”或“20957-6 6.1 a)”，以便清晰区分。）"
+                  if len(stds) > 1 else "")
+    header = (f"# 依据标准：{std_name}{multi_hint}\n\n## 标准条款原文（唯一核查依据）\n{std_content}{prev_block}\n\n"
+              f"# {'客户整改后的新版' if prev else '待核查'}文件（{CATS[body.category]}，单号：{order_no}，第 {round_no} 轮）\n"
+              f"共 {len(files)} 个文件：{'、'.join(f['name'] for f in files)}。" + (f"共发送图片 {n_img} 张。" if vision else ""))
+    extra = []
+    if prev:
+        extra.append("重点逐条对比上一轮待整改项是否已修改到位并输出 recheck 字段")
+    if body.spellcheck:
+        extra.append("同时检查文档拼写与语法并输出 language_issues 字段")
+    tail = "\n\n请严格依据上述标准原文逐条核查" + ("，" + "，".join(extra) if extra else "") + "，并只输出系统提示要求的 JSON。"
     if vision:
         content = [{"type": "text", "text": header}] + parts + [{"type": "text", "text": tail}]
     else:
         content = "\n\n".join([header] + [p["text"] for p in parts] + [tail])
 
+    sys_prompt = db.get_prompt(body.category)
+    if prev:
+        sys_prompt += prompts.RECHECK_ADDON
+    if body.spellcheck:
+        sys_prompt += prompts.SPELLCHECK_ADDON
     t0 = time.time()
     try:
-        raw = llm.chat(cfg, cfg["model"], db.get_prompt(body.category), content)
+        raw = llm.chat(cfg, cfg["model"], sys_prompt, content)
     except openai.OpenAIError as e:
         raise HTTPException(502, llm.friendly_error(e))
     if not raw.strip():
         raise HTTPException(502, "模型返回了空内容，请更换模型或缩小页码范围后重试")
     result = llm.extract_json(raw)
+    if result and body.spellcheck and "language_issues" not in result:
+        result["language_issues"] = []
+    if result and prev and "recheck" not in result:
+        result["recheck"] = {"overall_diff": "模型未返回结构化整改对比摘要，请查看下方全量条款对照。", "rectifications": [], "other_changes": []}
     s = result["summary"] if result else {}
+    proj = body.project.strip() or (prev.get("project") if prev else "")
     hid = db.execute(
-        """INSERT INTO history(project,category,standard_id,standard_name,files,page_ranges,mode,model,config_name,
-           result,raw,fail_count,partial_count,total,duration,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-        (body.project.strip(), body.category, std["id"], std["code"],
+        """INSERT INTO history(order_no,round,parent_id,project,category,standard_id,standard_ids,standard_name,standard_content,files,page_ranges,mode,model,config_name,
+           result,raw,fail_count,partial_count,total,duration,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (order_no, round_no, prev["id"] if prev else None, proj, body.category, stds[0]["id"],
+         json.dumps(sids), std_name, std_content,
          json.dumps([f["name"] for f in files], ensure_ascii=False), json.dumps(ranges, ensure_ascii=False),
          "vision" if vision else "text", cfg["model"], cfg["name"],
          json.dumps(result, ensure_ascii=False) if result else None, raw,
          s.get("fail", 0), s.get("partial", 0), s.get("total", 0), round(time.time() - t0, 1), db.now()))
     return _hist_out(db.one("SELECT * FROM history WHERE id=?", (hid,)))
+
+
+# ---------------- 单号管理 ----------------
+
+class OrderUpdateIn(BaseModel):
+    project: str = ""
+    note: str = ""
+
+
+@app.get("/api/orders")
+def list_orders(q: str = ""):
+    like = f"%{q.strip()}%"
+    orders = db.query(
+        "SELECT * FROM orders WHERE order_no LIKE ? OR project LIKE ? OR note LIKE ? ORDER BY updated_at DESC, id DESC",
+        (like, like, like))
+    if not orders:
+        return []
+    recs = db.query(
+        """SELECT id,order_no,round,parent_id,category,standard_id,standard_name,fail_count,partial_count,total,created_at,
+           (result IS NULL) AS unstructured, (result LIKE '%"reviewed": true%') AS reviewed
+           FROM history WHERE order_no != '' ORDER BY round DESC, id DESC""")
+    by_order = {}
+    for r in recs:
+        key = (r["order_no"] or "").lower()
+        by_order.setdefault(key, {"manual": [], "label": []})
+        if r["category"] in ("manual", "label"):
+            by_order[key][r["category"]].append(r)
+    for o in orders:
+        grp = by_order.get(o["order_no"].lower(), {"manual": [], "label": []})
+        o["manual_count"] = len(grp["manual"])
+        o["label_count"] = len(grp["label"])
+        o["manual_latest"] = grp["manual"][0] if grp["manual"] else None
+        o["label_latest"] = grp["label"][0] if grp["label"] else None
+    return orders
+
+
+@app.get("/api/orders/{order_no}")
+def get_order(order_no: str):
+    o = db.one("SELECT * FROM orders WHERE order_no=?", (order_no.strip(),))
+    if not o:
+        raise HTTPException(404, "单号不存在")
+    recs = db.query(
+        "SELECT * FROM history WHERE order_no=? COLLATE NOCASE ORDER BY round DESC, id DESC", (o["order_no"],))
+    o["manual"] = [_hist_out(r) for r in recs if r["category"] == "manual"]
+    o["label"] = [_hist_out(r) for r in recs if r["category"] == "label"]
+    return o
+
+
+@app.put("/api/orders/{order_no}")
+def update_order(order_no: str, body: OrderUpdateIn):
+    o = db.one("SELECT * FROM orders WHERE order_no=?", (order_no.strip(),))
+    if not o:
+        raise HTTPException(404, "单号不存在")
+    db.execute("UPDATE orders SET project=?, note=?, updated_at=? WHERE id=?",
+               (body.project.strip(), body.note.strip(), db.now(), o["id"]))
+    return db.one("SELECT * FROM orders WHERE id=?", (o["id"],))
+
+
+@app.delete("/api/orders/{order_no}")
+def delete_order(order_no: str):
+    o = db.one("SELECT * FROM orders WHERE order_no=?", (order_no.strip(),))
+    if not o:
+        raise HTTPException(404, "单号不存在")
+    db.execute("DELETE FROM history WHERE order_no=? COLLATE NOCASE", (o["order_no"],))
+    db.execute("DELETE FROM orders WHERE id=?", (o["id"],))
+    return {"ok": True}
 
 
 # ---------------- 历史记录 ----------------
@@ -347,10 +504,10 @@ def run_check(body: CheckIn):
 def list_history(q: str = ""):
     like = f"%{q.strip()}%"
     return db.query(
-        """SELECT id,project,category,standard_name,model,fail_count,partial_count,total,created_at,
+        """SELECT id,order_no,round,parent_id,project,category,standard_name,model,fail_count,partial_count,total,created_at,
            (result IS NULL) AS unstructured FROM history
-           WHERE project LIKE ? OR standard_name LIKE ? OR model LIKE ? OR files LIKE ?
-           ORDER BY id DESC""", (like, like, like, like))
+           WHERE order_no LIKE ? OR project LIKE ? OR standard_name LIKE ? OR model LIKE ? OR files LIKE ?
+           ORDER BY id DESC""", (like, like, like, like, like))
 
 
 def _get_hist(hid):
@@ -369,6 +526,33 @@ def get_history(hid: int):
 def delete_history(hid: int):
     db.execute("DELETE FROM history WHERE id=?", (hid,))
     return {"ok": True}
+
+
+class ReviewIn(BaseModel):
+    statuses: list[str]
+
+
+@app.put("/api/history/{hid}/review")
+def save_review(hid: int, body: ReviewIn):
+    rec = _get_hist(hid)
+    result = rec.get("result")
+    if not result or not isinstance(result.get("items"), list):
+        raise HTTPException(400, "该记录为非结构化结果，无需人工逐条判定")
+    items = result["items"]
+    if len(body.statuses) != len(items):
+        raise HTTPException(400, "判定数量与条款数量不一致")
+    valid = {"PASS", "PARTIAL", "FAIL", "NA"}
+    for item, st in zip(items, body.statuses):
+        if st not in valid:
+            raise HTTPException(400, f"无效的判定状态：{st}")
+        item["manual_status"] = st
+    counts = {k.lower(): sum(1 for x in items if x["manual_status"] == k) for k in ("PASS", "PARTIAL", "FAIL", "NA")}
+    result["summary"] = {**result.get("summary", {}), "total": len(items), **counts}
+    result["reviewed"] = True
+    db.execute(
+        "UPDATE history SET result=?, fail_count=?, partial_count=?, total=? WHERE id=?",
+        (json.dumps(result, ensure_ascii=False), counts["fail"], counts["partial"], len(items), hid))
+    return _get_hist(hid)
 
 
 @app.get("/api/history/{hid}/export")

@@ -36,8 +36,8 @@
     </div>
     <nav class="flex-1 py-3 space-y-1">
       <template v-for="(n, i) in NAV" :key="n.k">
-        <div v-if="i === 2" class="mx-4 my-3 border-t border-slate-700"></div>
-        <button @click="view = n.k" class="w-full text-left px-4 py-2.5 text-sm flex items-center gap-2 transition"
+        <div v-if="i === 3" class="mx-4 my-3 border-t border-slate-700"></div>
+        <button @click="view = n.k; if (n.k === 'orders') orderDetail = null" class="w-full text-left px-4 py-2.5 text-sm flex items-center gap-2 transition"
                 :class="view === n.k ? 'bg-blue-600 text-white' : 'hover:bg-slate-800'">
           <span>{{ n.icon }}</span><span>{{ n.label }}</span>
         </button>
@@ -111,17 +111,32 @@
           <section class="card space-y-4">
             <h2 class="font-semibold">② 核查设置</h2>
             <div>
+              <label class="text-sm text-slate-700 font-medium">单号 <span class="text-red-600">*</span></label>
+              <input class="inp mt-1 font-mono" list="order-datalist" v-model="cw.order_no" @input="onOrderInput" placeholder="必填，如：CZHL2611019425SP">
+              <datalist id="order-datalist"><option v-for="o in orders" :key="o.id" :value="o.order_no">{{ o.project }}</option></datalist>
+              <p v-if="matchedOrder" class="text-xs text-blue-700 mt-1">ℹ️ 单号“{{ matchedOrder.order_no }}”已存在，本次核查将自动归入该单号（说明书与标签共用同一单号）。</p>
+            </div>
+            <div>
               <label class="text-sm text-slate-600">项目名称 / 样品型号（可选）</label>
               <input class="inp mt-1" v-model="cw.project" placeholder="例如：EB-2026 电助力自行车">
             </div>
             <div>
-              <label class="text-sm text-slate-600">依据标准（{{ CAT[view] }}类）</label>
-              <div class="flex gap-2 mt-1">
-                <select class="inp" v-model="cw.standard_id">
-                  <option v-if="!stdOptions.length" :value="null" disabled>暂无标准，请先录入</option>
-                  <option v-for="s in stdOptions" :key="s.id" :value="s.id">{{ s.code }}</option>
-                </select>
-                <button class="btn btn-ghost" @click="editStd(null, view, true)">＋ 快速录入新标准</button>
+              <div class="flex items-center justify-between">
+                <label class="text-sm text-slate-700 font-medium">依据标准（{{ CAT[view] }}类）<span class="text-red-600">*</span></label>
+                <button class="text-xs text-blue-700 hover:underline" @click="editStd(null, view, true)">＋ 快速录入新标准</button>
+              </div>
+              <div class="space-y-2 mt-1.5">
+                <div v-if="!stdOptions.length" class="text-xs text-slate-400 border rounded-lg p-2.5">暂无标准，请点击右上角“快速录入新标准”</div>
+                <div v-for="(sid, idx) in cw.standard_ids" :key="idx" class="flex items-center gap-2">
+                  <span v-if="cw.standard_ids.length > 1" class="text-xs text-slate-400 w-5 text-center">{{ idx + 1 }}.</span>
+                  <select class="inp" v-model="cw.standard_ids[idx]">
+                    <option v-for="s in stdOptions" :key="s.id" :value="s.id">{{ s.code }}</option>
+                  </select>
+                  <button v-if="cw.standard_ids.length > 1" class="btn btn-danger !px-2.5 !py-1.5" title="移除该标准" @click="removeStandardRow(idx)">✕</button>
+                </div>
+                <button v-if="stdOptions.length" class="btn btn-ghost w-full !py-1.5 text-xs border-dashed" @click="addStandardRow">
+                  ＋ 添加标准（同时检查多个标准，如 20957-1 + 20957-6）
+                </button>
               </div>
             </div>
             <div>
@@ -135,6 +150,13 @@
                 <template v-else>仅提取文字发送，适用于不支持图片的模型；扫描件与图片中的文字将无法识别。</template>
               </p>
             </div>
+            <label class="flex items-start gap-2.5 p-2.5 rounded-lg border border-slate-200 hover:bg-slate-50 cursor-pointer select-none">
+              <input type="checkbox" v-model="cw.spellcheck" class="mt-0.5 h-4 w-4 rounded accent-blue-600">
+              <span class="text-xs leading-relaxed">
+                <b class="text-sm text-slate-700">🔤 开启拼写与语法检查</b>
+                <span class="block text-slate-500">同时检查文档中的拼写笔误、语法及用词准确性（默认关闭，不影响标准合规判定）。</span>
+              </span>
+            </label>
             <button class="btn btn-primary w-full !py-3 text-base" :disabled="cw.loading || cw.uploading" @click="runCheck">
               {{ cw.loading ? 'AI 核查中…' : '🚀 开始合规核查' }}</button>
             <div class="text-xs text-slate-500">当前：{{ activeCfg ? activeCfg.name : '未配置 API' }} / {{ (activeCfg && activeCfg.model) || '未选择模型' }}</div>
@@ -153,7 +175,155 @@
           <div class="text-sm text-red-700 whitespace-pre-wrap">{{ cw.error }}</div>
         </section>
 
-        <result-view v-if="cw.result" :rec="cw.result"></result-view>
+        <result-view v-if="cw.result" :rec="cw.result" @notify="toast" @updated="cw.result = $event" @open-order="openOrder"></result-view>
+      </div>
+
+      <!-- ================= 单号管理 ================= -->
+      <div v-if="view === 'orders'" class="max-w-[1500px] mx-auto space-y-5">
+        <template v-if="!orderDetail">
+          <div class="card">
+            <div class="flex items-center gap-3 mb-4">
+              <input class="inp !w-96 font-mono" v-model="orderQuery" placeholder="🔍 按单号 / 样品型号 / 备注搜索" @keyup.enter="loadOrders">
+              <button class="btn btn-ghost" @click="loadOrders">搜索</button>
+              <span class="text-xs text-slate-500 ml-2">同一单号下的说明书与标签自动归档到一起，点进单号可上传整改后文件进行 AI 复查对比。</span>
+            </div>
+            <table class="w-full text-sm">
+              <thead class="bg-slate-50 text-slate-600"><tr>
+                <th class="p-2 text-left w-52">单号</th><th class="p-2 text-left">样品型号 / 项目</th>
+                <th class="p-2 w-48">📄 说明书状态</th><th class="p-2 w-48">🏷️ 标签状态</th>
+                <th class="p-2 w-40">最近更新</th><th class="p-2 w-44">操作</th>
+              </tr></thead>
+              <tbody>
+                <tr v-for="o in orders" :key="o.id" class="border-t hover:bg-slate-50">
+                  <td class="p-2 font-mono font-semibold text-blue-700 cursor-pointer hover:underline" @click="openOrder(o.order_no)">{{ o.order_no }}</td>
+                  <td class="p-2">{{ o.project || '（未填写）' }}<div v-if="o.note" class="text-xs text-slate-400 truncate max-w-xs">{{ o.note }}</div></td>
+                  <td class="p-2 text-center"><span class="px-2 py-0.5 rounded text-xs font-medium" :class="orderCatBadge(o.manual_latest).cls">{{ orderCatBadge(o.manual_latest).text }}</span></td>
+                  <td class="p-2 text-center"><span class="px-2 py-0.5 rounded text-xs font-medium" :class="orderCatBadge(o.label_latest).cls">{{ orderCatBadge(o.label_latest).text }}</span></td>
+                  <td class="p-2 text-xs text-slate-500 text-center">{{ o.updated_at }}</td>
+                  <td class="p-2 text-center space-x-1 whitespace-nowrap">
+                    <button class="btn btn-primary !px-2.5 !py-1" @click="openOrder(o.order_no)">进入单号</button>
+                    <button class="btn btn-danger !px-2 !py-1" @click="delOrder(o)">删除</button>
+                  </td>
+                </tr>
+                <tr v-if="!orders.length"><td colspan="6" class="p-8 text-center text-slate-400">暂无单号记录，请在【说明书合规检查】或【标签合规检查】中输入单号发起初次核查</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </template>
+
+        <template v-else>
+          <!-- 单号详情抬头 -->
+          <div class="card space-y-4">
+            <div class="flex flex-wrap items-center gap-3">
+              <button class="btn btn-ghost" @click="orderDetail = null">← 返回单号列表</button>
+              <span class="text-xl font-bold font-mono text-blue-800">{{ orderDetail.order_no }}</span>
+              <span class="text-xs text-slate-400">创建于 {{ orderDetail.created_at }}</span>
+              <div class="flex-1"></div>
+              <button class="btn btn-danger" @click="delOrder(orderDetail)">删除单号</button>
+            </div>
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+              <div><label class="text-xs text-slate-500">样品型号 / 项目名称</label><input class="inp mt-1" v-model="orderEdit.project" placeholder="样品型号"></div>
+              <div><label class="text-xs text-slate-500">备注</label><input class="inp mt-1" v-model="orderEdit.note" placeholder="客户名称、送样批次等备注"></div>
+              <div><button class="btn btn-ghost" @click="saveOrderMeta">💾 保存单号信息</button></div>
+            </div>
+            <div class="flex bg-slate-100 rounded-lg p-1 w-fit">
+              <button class="px-4 py-1.5 rounded-md text-sm transition" :class="orderTab === 'manual' ? 'bg-white shadow font-semibold text-blue-700' : 'text-slate-600'" @click="orderTab = 'manual'">
+                📄 说明书核查（{{ orderDetail.manual.length }} 轮）</button>
+              <button class="px-4 py-1.5 rounded-md text-sm transition" :class="orderTab === 'label' ? 'bg-white shadow font-semibold text-blue-700' : 'text-slate-600'" @click="orderTab = 'label'">
+                🏷️ 标签核查（{{ orderDetail.label.length }} 轮）</button>
+            </div>
+          </div>
+
+          <!-- 当前类别无记录 -->
+          <div v-if="!orderRounds.length" class="card text-center py-12 space-y-3">
+            <div class="text-slate-500">单号 <b class="font-mono text-slate-700">{{ orderDetail.order_no }}</b> 尚未进行过{{ CAT[orderTab] }}初次核查</div>
+            <button class="btn btn-primary !py-2.5 !px-5" @click="goInitialCheck(orderTab)">🚀 立即为此单号进行初次{{ CAT[orderTab] }}核查</button>
+          </div>
+
+          <!-- 当前类别已有记录：整改复查面板 + 轮次查看 -->
+          <template v-else>
+            <section class="card border-blue-200 bg-blue-50/30 space-y-4">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <h3 class="font-semibold text-blue-900">🔄 上传客户整改后的新版{{ CAT[orderTab] }}，AI 复查异同与整改情况</h3>
+                <div class="flex items-center gap-2 text-xs">
+                  <span class="text-slate-600">对比基准轮次：</span>
+                  <select class="inp !w-auto !py-1 text-xs" v-model="rc.parent_id">
+                    <option v-for="r in orderRounds" :key="r.id" :value="r.id">第 {{ r.round || 1 }} 轮（{{ r.standard_name }} · {{ r.created_at }}）</option>
+                  </select>
+                </div>
+              </div>
+
+              <!-- 展示本轮待验证的整改项 -->
+              <div v-if="baseRound" class="rounded-lg bg-white border border-slate-200 p-3 text-xs space-y-1.5">
+                <div class="font-medium text-slate-700">
+                  上轮（第 {{ baseRound.round || 1 }} 轮 · 依据 {{ baseRound.standard_name }}）待验证整改项（{{ basePendingIssues.length }} 项）：
+                  <span v-if="!basePendingIssues.length" class="text-green-700 font-normal">无不符合/不完整项，将重点检查新版文件与上一轮的内容异同及是否误删合格内容。</span>
+                </div>
+                <div v-if="basePendingIssues.length" class="grid grid-cols-1 md:grid-cols-2 gap-1.5 max-h-36 overflow-auto">
+                  <div v-for="(x, i) in basePendingIssues" :key="i" class="px-2 py-1 rounded border text-xs"
+                       :class="(x.manual_status || x.status) === 'FAIL' ? 'bg-red-50 border-red-200 text-red-800' : 'bg-yellow-50 border-yellow-200 text-yellow-800'">
+                    <b>{{ x.clause }}</b>：{{ x.gap_analysis || x.requirement_cn }}
+                  </div>
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 xl:grid-cols-3 gap-4">
+                <div class="xl:col-span-2 space-y-3">
+                  <label class="block border-2 border-dashed rounded-xl p-5 text-center cursor-pointer bg-white transition"
+                         :class="rc.dragging ? 'border-blue-500 bg-blue-50' : 'border-slate-300 hover:border-blue-400'"
+                         @dragover.prevent="rc.dragging = true" @dragleave.prevent="rc.dragging = false" @drop.prevent="onRcDrop">
+                    <input type="file" multiple class="hidden" accept=".pdf,.docx,.xlsx,.png,.jpg,.jpeg,.webp" @change="onRcPick">
+                    <div class="text-2xl mb-1">{{ rc.uploading ? '⏳' : '📤' }}</div>
+                    <div class="text-sm text-slate-600">{{ rc.uploading ? '正在上传并读取文件…' : '拖拽或点击上传客户整改后的新版' + CAT[orderTab] + '文件（支持多文件）' }}</div>
+                  </label>
+                  <div v-if="rc.files.length" class="border rounded-lg bg-white divide-y">
+                    <div v-for="(f, i) in rc.files" :key="f.id" class="flex items-center gap-3 px-3 py-2 text-sm">
+                      <span>{{ fileIcon(f.type) }}</span>
+                      <div class="min-w-0 flex-1"><div class="truncate font-medium">{{ f.name }}</div><div class="text-xs text-slate-500">{{ fileDesc(f) }} · {{ fmtSize(f.size) }}</div></div>
+                      <template v-if="f.type === 'pdf'">
+                        <input class="inp !w-48" v-model="f.range" placeholder="页码范围（留空=全部）">
+                        <span class="w-24 text-xs" :class="rangeInfo(f).error ? 'text-red-600' : 'text-slate-600'">{{ rangeInfo(f).error || ('核查 ' + rangeInfo(f).count + ' 页') }}</span>
+                      </template>
+                      <button class="text-slate-400 hover:text-red-600 px-2" @click="rc.files.splice(i, 1)">✕</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="space-y-3 bg-white rounded-xl border p-4">
+                  <div class="grid grid-cols-2 gap-2">
+                    <button class="btn !py-1.5" :class="rc.mode === 'vision' ? 'btn-primary' : 'btn-ghost'" @click="rc.mode = 'vision'">👁️ 视觉识图</button>
+                    <button class="btn !py-1.5" :class="rc.mode === 'text' ? 'btn-primary' : 'btn-ghost'" @click="rc.mode = 'text'">📝 纯文本</button>
+                  </div>
+                  <div class="text-xs text-slate-500" v-if="rc.mode === 'vision'">将发送图片 <b class="text-blue-700">{{ imageCount(rc) }}</b> 张</div>
+                  <label class="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+                    <input type="checkbox" v-model="rc.spellcheck" class="h-4 w-4 accent-blue-600">
+                    <span>🔤 同时开启拼写与语法检查（默认关闭）</span>
+                  </label>
+                  <button class="btn btn-primary w-full !py-2.5" :disabled="rc.loading || rc.uploading" @click="runRecheck">
+                    {{ rc.loading ? 'AI 复查对比中…' : '🔍 开始整改复查对比' }}</button>
+                </div>
+              </div>
+
+              <div v-if="rc.loading" class="rounded-lg bg-white border p-6 text-center">
+                <div class="inline-block w-10 h-10 border-4 border-blue-200 border-t-blue-600 rounded-full animate-spin"></div>
+                <div class="mt-3 font-medium text-blue-800">AI 正在逐条比对客户整改后的新版文件，请稍候…</div>
+                <div class="mt-1 text-xs text-slate-500">已用时 {{ fmtTime(rc.elapsed) }}</div>
+              </div>
+              <div v-if="rc.error" class="rounded-lg bg-red-50 border border-red-300 p-3 text-sm text-red-700 whitespace-pre-wrap">❌ 复查失败：{{ rc.error }}</div>
+            </section>
+
+            <!-- 轮次切换条 -->
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-sm font-medium text-slate-600">核查轮次记录：</span>
+              <button v-for="r in orderRounds" :key="r.id" @click="activeRoundId = r.id"
+                      class="btn !py-1.5 text-xs" :class="activeRound && activeRound.id === r.id ? 'btn-primary' : 'btn-ghost'">
+                第 {{ r.round || 1 }} 轮（{{ r.parent_id ? '整改复查' : '初次核查' }}）· {{ r.created_at.slice(5, 16) }}
+                <span v-if="r.fail_count" class="ml-1" :class="activeRound && activeRound.id === r.id ? 'text-red-200' : 'text-red-600'">❌{{ r.fail_count }}</span>
+              </button>
+            </div>
+
+            <result-view v-if="activeRound" :rec="activeRound" :in-order="true" @notify="toast" @updated="onOrderRoundUpdated"></result-view>
+          </template>
+        </template>
       </div>
 
       <!-- ================= 标准库 ================= -->
@@ -242,37 +412,42 @@
         <template v-if="!histDetail">
           <div class="card">
             <div class="flex gap-3 mb-4">
-              <input class="inp !w-96" v-model="histQuery" placeholder="🔍 搜索样品型号 / 标准 / 文件名 / 模型" @keyup.enter="loadHistory">
+              <input class="inp !w-96" v-model="histQuery" placeholder="🔍 搜索单号 / 样品型号 / 标准 / 文件名 / 模型" @keyup.enter="loadHistory">
               <button class="btn btn-ghost" @click="loadHistory">搜索</button>
             </div>
             <table class="w-full text-sm">
               <thead class="bg-slate-50 text-slate-600"><tr>
-                <th class="p-2 text-left w-40">核查时间</th><th class="p-2 text-left">样品型号 / 项目</th><th class="p-2 w-24">类型</th>
-                <th class="p-2 text-left">依据标准</th><th class="p-2 w-24">❌ 未包含</th><th class="p-2 w-24">⚠️ 存疑</th><th class="p-2 text-left w-48">模型</th><th class="p-2 w-52">操作</th>
+                <th class="p-2 text-left w-36">核查时间</th><th class="p-2 text-left w-44">单号 / 轮次</th><th class="p-2 text-left">样品型号 / 项目</th><th class="p-2 w-24">类型</th>
+                <th class="p-2 text-left">依据标准</th><th class="p-2 w-20">❌ 不符合</th><th class="p-2 w-20">⚠️ 不完整</th><th class="p-2 text-left w-40">模型</th><th class="p-2 w-52">操作</th>
               </tr></thead>
               <tbody>
                 <tr v-for="h in history" :key="h.id" class="border-t hover:bg-slate-50">
                   <td class="p-2 text-xs text-slate-500">{{ h.created_at }}</td>
+                  <td class="p-2 font-mono text-xs">
+                    <span v-if="h.order_no" class="text-blue-700 font-semibold cursor-pointer hover:underline" @click="openOrder(h.order_no, h.category)">{{ h.order_no }}</span>
+                    <span v-else class="text-slate-400">—</span>
+                    <span v-if="h.order_no" class="ml-1 text-[11px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">第{{ h.round || 1 }}轮</span>
+                  </td>
                   <td class="p-2 font-medium">{{ h.project || '（未填写）' }}</td>
                   <td class="p-2 text-center">{{ h.category === 'manual' ? '📄 说明书' : '🏷️ 标签' }}</td>
                   <td class="p-2">{{ h.standard_name }}</td>
                   <td class="p-2 text-center"><span v-if="h.unstructured" class="text-xs text-slate-400">非结构化</span><span v-else class="font-bold" :class="h.fail_count ? 'text-red-600' : 'text-slate-400'">{{ h.fail_count }}</span></td>
                   <td class="p-2 text-center font-bold" :class="h.partial_count ? 'text-yellow-600' : 'text-slate-400'">{{ h.unstructured ? '' : h.partial_count }}</td>
-                  <td class="p-2 text-xs truncate max-w-[12rem]" :title="h.model">{{ h.model }}</td>
+                  <td class="p-2 text-xs truncate max-w-[10rem]" :title="h.model">{{ h.model }}</td>
                   <td class="p-2 text-center space-x-1 whitespace-nowrap">
                     <button class="btn btn-ghost !px-2 !py-1" @click="openHist(h)">查看</button>
                     <a class="btn btn-ghost !px-2 !py-1 inline-block" :href="'/api/history/' + h.id + '/export'">导出 Word</a>
                     <button class="btn btn-danger !px-2 !py-1" @click="delHist(h)">删除</button>
                   </td>
                 </tr>
-                <tr v-if="!history.length"><td colspan="8" class="p-8 text-center text-slate-400">暂无历史记录</td></tr>
+                <tr v-if="!history.length"><td colspan="9" class="p-8 text-center text-slate-400">暂无历史记录</td></tr>
               </tbody>
             </table>
           </div>
         </template>
         <template v-else>
           <button class="btn btn-ghost" @click="histDetail = null">← 返回历史列表</button>
-          <result-view :rec="histDetail"></result-view>
+          <result-view :rec="histDetail" @notify="toast" @updated="histDetail = $event" @open-order="openOrder"></result-view>
         </template>
       </div>
     </main>
@@ -313,9 +488,12 @@
   </div>
 
   <!-- 消息提示 -->
-  <div class="fixed top-4 right-4 z-[60] space-y-2 w-96">
-    <div v-for="t in toasts" :key="t.id" class="rounded-lg shadow-lg px-4 py-3 text-sm whitespace-pre-wrap"
-         :class="t.type === 'err' ? 'bg-red-600 text-white' : 'bg-slate-800 text-white'">{{ t.msg }}</div>
+  <div class="fixed top-16 right-4 z-[60] space-y-2 w-96 pointer-events-none">
+    <div v-for="t in toasts" :key="t.id" @click="dismissToast(t.id)" title="点击关闭"
+         class="pointer-events-auto cursor-pointer rounded-lg shadow-lg px-4 py-3 text-sm whitespace-pre-wrap flex items-start gap-2"
+         :class="t.type === 'err' ? 'bg-red-600 text-white' : 'bg-slate-800 text-white'">
+      <span class="flex-1">{{ t.msg }}</span><span class="opacity-70 hover:opacity-100">✕</span>
+    </div>
   </div>
 </div>
 
@@ -324,13 +502,20 @@
   <section class="card space-y-5">
     <div class="flex items-start gap-3">
       <div class="flex-1">
-        <h2 class="text-lg font-semibold">③ 核查结果</h2>
+        <div class="flex flex-wrap items-center gap-2">
+          <h2 class="text-lg font-semibold">③ 核查结果</h2>
+          <span v-if="rec.order_no" class="px-2 py-0.5 rounded bg-blue-100 text-blue-800 font-mono text-xs font-semibold">
+            单号：{{ rec.order_no }} · 第 {{ rec.round || 1 }} 轮（{{ rec.parent_id ? '整改复查' : '初次核查' }}）
+          </span>
+          <button v-if="rec.order_no && !inOrder" class="btn btn-ghost !py-0.5 !px-2 text-xs" @click="$emit('openOrder', rec.order_no, rec.category)">📋 进入该单号管理</button>
+        </div>
         <div class="text-xs text-slate-500 mt-1">
           {{ rec.project || '未填写型号' }} · {{ rec.category === 'manual' ? '说明书' : '标签' }} · 依据：{{ rec.standard_name }} · 模型：{{ rec.model }} · {{ rec.created_at }}<span v-if="rec.duration"> · 用时 {{ rec.duration }} 秒</span>
         </div>
         <div class="text-xs text-slate-500 mt-0.5">文件：{{ (rec.files || []).join('、') }}</div>
       </div>
-      <a class="btn btn-primary" :href="'/api/history/' + rec.id + '/export'">📥 导出 Word 报告</a>
+      <a v-if="reportReady" class="btn btn-primary" :href="'/api/history/' + rec.id + '/export'">📥 导出 Word 报告</a>
+      <span v-else class="text-xs px-3 py-2 rounded-lg bg-amber-50 border border-amber-300 text-amber-800 font-medium">⏳ 请先完成下方人工判定再导出报告</span>
     </div>
 
     <template v-if="rec.result">
@@ -342,6 +527,43 @@
       </div>
       <div v-if="s.overall_comment" class="rounded-lg bg-blue-50 border border-blue-200 p-3 text-sm"><b>总体评述：</b>{{ s.overall_comment }}</div>
 
+      <!-- 整改复查异同对比区 -->
+      <div v-if="recheck" class="rounded-xl border-2 border-indigo-200 bg-indigo-50/40 p-4 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h3 class="font-semibold text-indigo-900">🔄 整改复查异同对比报告</h3>
+          <div class="flex gap-2 text-xs font-semibold">
+            <span class="px-2 py-0.5 rounded bg-green-100 text-green-800">✅ 已整改 {{ rectCounts.fixed }}</span>
+            <span class="px-2 py-0.5 rounded bg-yellow-100 text-yellow-800">⚠️ 部分整改 {{ rectCounts.partial }}</span>
+            <span class="px-2 py-0.5 rounded bg-red-100 text-red-700">❌ 未整改 {{ rectCounts.notFixed }}</span>
+          </div>
+        </div>
+        <div v-if="recheck.overall_diff" class="rounded-lg bg-white border border-indigo-200 p-3 text-sm text-slate-700"><b>整体修改对比：</b>{{ recheck.overall_diff }}</div>
+        <div v-if="recheck.rectifications && recheck.rectifications.length" class="overflow-auto border rounded-lg bg-white">
+          <table class="w-full text-sm">
+            <thead class="bg-indigo-900 text-white"><tr>
+              <th class="p-2 w-10">#</th><th class="p-2 text-left w-24">条款</th><th class="p-2 w-24">上轮判定</th>
+              <th class="p-2 text-left w-56">上轮指出的缺失点</th><th class="p-2 w-36">整改结果</th>
+              <th class="p-2 text-left w-60">新版定位与原文摘录</th><th class="p-2 text-left">异同点与核查说明</th>
+            </tr></thead>
+            <tbody>
+              <tr v-for="(r, i) in recheck.rectifications" :key="i" class="border-t align-top" :class="RECTIFY_STATUS[r.rectify_status].row">
+                <td class="p-2 text-center text-slate-400">{{ i + 1 }}</td>
+                <td class="p-2 font-medium wrap">{{ r.clause }}</td>
+                <td class="p-2 text-center text-xs font-semibold">{{ r.prev_status }}</td>
+                <td class="p-2 wrap text-xs text-slate-600">{{ r.prev_gap }}</td>
+                <td class="p-2 text-center"><span class="px-2 py-0.5 rounded text-xs font-semibold whitespace-nowrap" :class="RECTIFY_STATUS[r.rectify_status].cls">{{ RECTIFY_STATUS[r.rectify_status].label }}</span></td>
+                <td class="p-2 wrap text-xs"><div class="font-medium text-slate-700">{{ r.new_location }}</div><div v-if="r.new_quote" class="italic text-slate-500 mt-0.5">{{ r.new_quote }}</div></td>
+                <td class="p-2 wrap text-xs" :class="r.rectify_status === 'NOT_FIXED' ? 'text-red-700 font-medium' : ''">{{ r.diff_analysis }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div v-if="recheck.other_changes && recheck.other_changes.length" class="rounded-lg bg-amber-50 border border-amber-300 p-3 text-xs space-y-1">
+          <div class="font-semibold text-amber-900">⚠️ 其他内容变动 / 回归提醒：</div>
+          <div v-for="(c, i) in recheck.other_changes" :key="i" class="text-amber-900">• <b>[{{ c.location || '未标注位置' }}]</b> {{ c.description }}</div>
+        </div>
+      </div>
+
       <div class="flex flex-wrap gap-2">
         <button v-for="f in filters" :key="f.k" class="btn !py-1" :class="filter === f.k ? 'btn-primary' : 'btn-ghost'" @click="filter = f.k">{{ f.label }}</button>
         <span class="text-xs text-slate-500 self-center ml-2">显示 {{ shown.length }} / {{ items.length }} 项</span>
@@ -350,41 +572,106 @@
       <div class="overflow-auto border rounded-lg">
         <table class="w-full text-sm">
           <thead class="bg-slate-800 text-white sticky top-0"><tr>
-            <th class="p-2 w-10">#</th><th class="p-2 text-left w-24">条款</th><th class="p-2 text-left w-52">要求简述</th><th class="p-2 w-36">状态</th>
-            <th class="p-2 text-left w-36">定位</th><th class="p-2 text-left">文件原文摘录</th><th class="p-2 text-left">差异 / 缺失说明</th><th class="p-2 text-left w-64">标准原文</th>
+            <th class="p-2 w-10">#</th><th class="p-2 text-left w-20">条款</th><th class="p-2 text-left w-44">要求简述</th><th class="p-2 text-left w-64">标准原文</th>
+            <th class="p-2 w-28">AI判定</th><th class="p-2 text-left w-32">定位</th><th class="p-2 text-left">文件原文摘录</th><th class="p-2 text-left">差异 / 缺失说明</th><th class="p-2 w-32">人工判定</th>
           </tr></thead>
           <tbody>
-            <tr v-for="(x, i) in shown" :key="i" class="border-t align-top" :class="STATUS[x.status].row">
+            <tr v-for="(x, i) in shown" :key="x._idx" class="border-t align-top" :class="STATUS[x._st].row">
               <td class="p-2 text-center text-slate-400">{{ i + 1 }}</td>
               <td class="p-2 font-medium wrap">{{ x.clause }}</td>
               <td class="p-2 wrap">{{ x.requirement_cn }}</td>
+              <td class="p-2 wrap text-xs font-mono text-slate-700">{{ x.standard_text }}</td>
               <td class="p-2 text-center"><span class="px-2 py-0.5 rounded text-xs font-semibold whitespace-nowrap" :class="STATUS[x.status].cls">{{ STATUS[x.status].label }}</span></td>
               <td class="p-2 wrap text-xs">{{ x.location }}</td>
               <td class="p-2 wrap text-xs italic text-slate-600">{{ x.manual_quote }}</td>
-              <td class="p-2 wrap" :class="x.status === 'FAIL' ? 'text-red-700 font-medium' : ''">{{ x.gap_analysis }}</td>
-              <td class="p-2 text-xs"><details><summary class="cursor-pointer text-blue-700">查看原文</summary><div class="wrap font-mono mt-1 whitespace-pre-wrap">{{ x.standard_text }}</div></details></td>
+              <td class="p-2 wrap" :class="x._st === 'FAIL' ? 'text-red-700 font-medium' : ''">{{ x.gap_analysis }}</td>
+              <td class="p-2">
+                <select class="inp !py-1 !px-1.5 text-xs font-semibold" :class="STATUS[x._st].cls"
+                        :value="x._st" @change="onManualChange(x._idx, $event.target.value)">
+                  <option v-for="o in MANUAL_OPTS" :key="o.k" :value="o.k">{{ o.label }}</option>
+                </select>
+                <div v-if="x._st !== x.status" class="text-[11px] text-blue-700 mt-1 text-center">已人工调整</div>
+              </td>
             </tr>
-            <tr v-if="!shown.length"><td colspan="8" class="p-6 text-center text-slate-400">该筛选条件下没有条款</td></tr>
+            <tr v-if="!shown.length"><td colspan="9" class="p-6 text-center text-slate-400">该筛选条件下没有条款</td></tr>
           </tbody>
         </table>
       </div>
 
-      <div>
-        <h3 class="font-semibold mb-2">🛠️ 未包含及存疑项整改清单（{{ issues.length }} 项）</h3>
-        <div v-if="!issues.length" class="text-sm text-green-700">🎉 没有未包含或存疑项。</div>
-        <div class="space-y-2">
-          <div v-for="(x, i) in issues" :key="i" class="rounded-lg border-l-4 p-3"
-               :class="x.status === 'FAIL' ? 'border-red-500 bg-red-50' : 'border-yellow-500 bg-yellow-50'">
-            <div class="flex items-center gap-2 text-sm">
-              <b>{{ i + 1 }}. 条款 {{ x.clause }}</b>
-              <span class="px-2 py-0.5 rounded text-xs font-semibold" :class="STATUS[x.status].cls">{{ STATUS[x.status].label }}</span>
-              <span class="text-slate-600">{{ x.requirement_cn }}</span>
-            </div>
-            <div class="text-sm mt-1"><b>缺失点：</b><span :class="x.status === 'FAIL' ? 'bg-yellow-200' : ''">{{ x.gap_analysis }}</span></div>
-            <div v-if="x.standard_text" class="text-xs mt-1 font-mono text-slate-600 whitespace-pre-wrap"><b class="font-sans">标准原文：</b>{{ x.standard_text }}</div>
-          </div>
+      <!-- 人工判定确认栏 -->
+      <div class="rounded-xl border p-4 flex flex-wrap items-center justify-between gap-3"
+           :class="reportReady ? 'bg-green-50 border-green-300' : 'bg-amber-50 border-amber-300'">
+        <div class="text-sm">
+          <template v-if="!reviewed">
+            <b class="text-amber-900">📝 请复核上方“人工判定”列</b>
+            <span class="text-amber-800 ml-2">默认与 AI 判定一致<span v-if="changedCount">（当前已调整 {{ changedCount }} 项）</span>，确认全部条款后点击右侧按钮生成最终报告。</span>
+          </template>
+          <template v-else-if="dirty">
+            <b class="text-amber-900">⚠️ 人工判定有未保存修改</b>
+            <span class="text-amber-800 ml-2">请重新点击右侧按钮以更新最终 Word 报告与邮件高亮原文。</span>
+          </template>
+          <template v-else>
+            <b class="text-green-800">✅ 人工判定已全部完成</b>
+            <span class="text-green-700 ml-2">下方整改清单、邮件高亮原文及 Word 报告均已按人工判定结果生成<span v-if="changedCount">（共调整 {{ changedCount }} 项）</span>。</span>
+          </template>
+        </div>
+        <div class="flex items-center gap-2">
+          <button v-if="!reportReady" class="btn btn-primary !py-2 !px-4" :disabled="saving" @click="confirmReview">
+            {{ saving ? '保存中…' : (reviewed ? '✅ 更新人工判定并刷新报告' : '✅ 人工判定全部完成，生成最终报告') }}
+          </button>
+          <a v-if="reportReady" class="btn btn-primary !py-2 !px-4" :href="'/api/history/' + rec.id + '/export'">📥 导出 Word 报告</a>
         </div>
       </div>
+
+      <template v-if="reportReady">
+        <div>
+          <h3 class="font-semibold mb-2">🛠️ 不符合及不完整项整改清单（{{ issues.length }} 项）</h3>
+          <div v-if="!issues.length" class="text-sm text-green-700">🎉 没有不符合或不完整项。</div>
+          <div class="space-y-2">
+            <div v-for="(x, i) in issues" :key="x._idx" class="rounded-lg border-l-4 p-3"
+                 :class="x._st === 'FAIL' ? 'border-red-500 bg-red-50' : 'border-yellow-500 bg-yellow-50'">
+              <div class="flex items-center gap-2 text-sm">
+                <b>{{ i + 1 }}. 条款 {{ x.clause }}</b>
+                <span class="px-2 py-0.5 rounded text-xs font-semibold" :class="STATUS[x._st].cls">{{ STATUS[x._st].mlabel }}</span>
+                <span class="text-slate-600">{{ x.requirement_cn }}</span>
+              </div>
+              <div class="text-sm mt-1"><b>缺失点：</b><span :class="x._st === 'FAIL' ? 'bg-yellow-200' : ''">{{ x.gap_analysis }}</span></div>
+              <div v-if="x.standard_text" class="text-xs mt-1 font-mono text-slate-600 whitespace-pre-wrap"><b class="font-sans">标准原文：</b>{{ x.standard_text }}</div>
+            </div>
+          </div>
+        </div>
+
+        <div v-if="langIssues !== null">
+          <h3 class="font-semibold mb-2">🔤 拼写与语法检查（共 {{ langIssues.length }} 处）</h3>
+          <div v-if="!langIssues.length" class="text-sm text-green-700">✅ 未发现明显拼写或语法错误。</div>
+          <div v-else class="overflow-auto border rounded-lg">
+            <table class="w-full text-sm">
+              <thead class="bg-slate-700 text-white"><tr>
+                <th class="p-2 w-10">#</th><th class="p-2 text-left w-36">位置</th><th class="p-2 w-24">类型</th>
+                <th class="p-2 text-left">原文</th><th class="p-2 text-left">建议修改</th><th class="p-2 text-left w-64">说明</th>
+              </tr></thead>
+              <tbody>
+                <tr v-for="(x, i) in langIssues" :key="i" class="border-t align-top">
+                  <td class="p-2 text-center text-slate-400">{{ i + 1 }}</td>
+                  <td class="p-2 wrap text-xs">{{ x.location }}</td>
+                  <td class="p-2 text-center"><span class="px-2 py-0.5 rounded text-xs font-medium bg-amber-100 text-amber-800 whitespace-nowrap">{{ x.type || '语言问题' }}</span></td>
+                  <td class="p-2 wrap text-xs text-red-700 bg-red-50/50 font-mono">{{ x.original }}</td>
+                  <td class="p-2 wrap text-xs text-green-800 bg-green-50/50 font-mono">{{ x.suggestion }}</td>
+                  <td class="p-2 wrap text-xs text-slate-600">{{ x.reason }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div v-if="stdHtml" class="border-t pt-4">
+          <div class="flex items-center justify-between mb-2">
+            <h3 class="font-semibold">📧 邮件通知用：纯文字标准原文（不符合/不完整项已高亮）</h3>
+            <button class="btn btn-ghost !py-1" @click="copyStdHtml">📋 复制带高亮内容</button>
+          </div>
+          <div ref="stdBox" class="rounded-lg border bg-slate-50 p-4 text-xs font-mono leading-relaxed whitespace-pre-wrap select-text" v-html="stdHtml"></div>
+        </div>
+      </template>
     </template>
 
     <template v-else>
@@ -396,6 +683,6 @@
   </section>
 </script>
 
-<script src="/static/app.js"></script>
+<script src="/static/app.js?v=5"></script>
 </body>
 </html>

@@ -8,6 +8,8 @@ from openai import OpenAI
 
 LLM_TIMEOUT = 600  # 秒：多页视觉核查可能很慢
 FIELDS = ("clause", "requirement_cn", "location", "manual_quote", "gap_analysis", "standard_text")
+LANG_FIELDS = ("location", "type", "original", "suggestion", "reason")
+RECTIFY_FIELDS = ("clause", "prev_status", "prev_gap", "new_location", "new_quote", "diff_analysis")
 
 
 def make_client(cfg, timeout=LLM_TIMEOUT):
@@ -81,6 +83,19 @@ def normalize_status(s) -> str:
     return "PARTIAL"  # 无法识别的状态按存疑处理，宁严勿松
 
 
+def normalize_rectify(s) -> str:
+    s = str(s or "").strip().upper()
+    if s in ("FIXED", "PARTIALLY_FIXED", "NOT_FIXED"):
+        return s
+    if any(k in s for k in ("PARTIAL", "部分", "存疑", "不完整")):
+        return "PARTIALLY_FIXED"
+    if any(k in s for k in ("NOT", "UNFIXED", "未整改", "未修改", "仍缺失", "FAIL")):
+        return "NOT_FIXED"
+    if any(k in s for k in ("FIX", "PASS", "已整改", "已修改", "已解决")):
+        return "FIXED"
+    return "PARTIALLY_FIXED"
+
+
 def _s(v):
     if isinstance(v, list):
         return "\n".join(str(x) for x in v)
@@ -99,7 +114,18 @@ def _normalize(obj):
     summary = obj.get("summary") if isinstance(obj.get("summary"), dict) else {}
     counts = {k.lower(): sum(1 for x in items if x["status"] == k) for k in ("PASS", "PARTIAL", "FAIL", "NA")}
     comment = _s(summary.get("overall_comment") or summary.get("comment") or "")
-    return {"summary": {"total": len(items), **counts, "overall_comment": comment}, "items": items}
+    out = {"summary": {"total": len(items), **counts, "overall_comment": comment}, "items": items}
+    if isinstance(obj.get("language_issues"), list):
+        out["language_issues"] = [{k: _s(x.get(k)) for k in LANG_FIELDS}
+                                  for x in obj["language_issues"] if isinstance(x, dict) and (x.get("original") or x.get("reason"))]
+    if isinstance(obj.get("recheck"), dict):
+        rc = obj["recheck"]
+        rects = [{**{k: _s(x.get(k)) for k in RECTIFY_FIELDS}, "rectify_status": normalize_rectify(x.get("rectify_status"))}
+                 for x in (rc.get("rectifications") or []) if isinstance(x, dict)]
+        others = [{"location": _s(x.get("location")), "description": _s(x.get("description"))}
+                  for x in (rc.get("other_changes") or []) if isinstance(x, dict) and _s(x.get("description"))]
+        out["recheck"] = {"overall_diff": _s(rc.get("overall_diff")), "rectifications": rects, "other_changes": others}
+    return out
 
 
 def extract_json(text: str):
