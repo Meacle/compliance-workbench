@@ -1,21 +1,62 @@
-const { createApp, reactive, ref, computed, watch, onMounted } = Vue;
+const { createApp, reactive, ref, computed, watch, onMounted, h } = Vue;
+
+const ICONS = {
+  'file-text': '<path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/>',
+  'tag': '<path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z"/><circle cx="7.5" cy="7.5" r=".5" fill="currentColor"/>',
+  'clipboard': '<rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="M9 12h6"/><path d="M9 16h4"/>',
+  'book': '<path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/>',
+  'sliders': '<line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="9" cy="6" r="2" fill="#fff"/><circle cx="15" cy="12" r="2" fill="#fff"/><circle cx="10" cy="18" r="2" fill="#fff"/>',
+  'settings': '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
+  'clock': '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
+  'upload': '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>',
+  'refresh': '<path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>',
+  'download': '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>',
+  'copy': '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+  'plus': '<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>',
+  'x': '<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>',
+  'check': '<polyline points="20 6 9 17 4 12"/>',
+  'arrow-left': '<line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/>',
+  'arrow-right': '<line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/>',
+  'search': '<circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>',
+  'image': '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/>',
+  'table': '<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/>',
+  'chevron-down': '<polyline points="6 9 12 15 18 9"/>',
+  'rotate-ccw': '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>',
+  'activity': '<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>',
+};
+
+const UiIcon = {
+  props: { name: String, cls: { type: String, default: 'w-4 h-4' } },
+  render() {
+    return h('svg', {
+      class: `${this.cls} shrink-0`,
+      viewBox: '0 0 24 24',
+      fill: 'none',
+      stroke: 'currentColor',
+      'stroke-width': 1.75,
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+      innerHTML: ICONS[this.name] || '',
+    });
+  },
+};
 
 const STATUS = {
-  PASS: { label: '✅ 已包含', mlabel: '✅ 符合', cls: 'bg-green-100 text-green-800', row: '' },
-  PARTIAL: { label: '⚠️ 部分包含/存疑', mlabel: '⚠️ 不完整', cls: 'bg-yellow-100 text-yellow-800', row: 'bg-yellow-50' },
-  FAIL: { label: '❌ 未包含', mlabel: '❌ 不符合', cls: 'bg-red-100 text-red-700', row: 'bg-red-50' },
-  NA: { label: '➖ 待确认适用性', mlabel: '➖ 不适用', cls: 'bg-slate-100 text-slate-600', row: '' },
+  PASS: { label: '已包含', mlabel: '符合', cls: 'bg-emerald-50 text-emerald-800 border-emerald-200', dot: 'bg-emerald-600', row: '' },
+  PARTIAL: { label: '部分包含', mlabel: '不完整', cls: 'bg-amber-50 text-amber-800 border-amber-200', dot: 'bg-amber-500', row: 'bg-amber-50/40' },
+  FAIL: { label: '未包含', mlabel: '不符合', cls: 'bg-red-50 text-red-700 border-red-200', dot: 'bg-red-600', row: 'bg-red-50/50' },
+  NA: { label: '待确认', mlabel: '不适用', cls: 'bg-zinc-100 text-zinc-600 border-zinc-200', dot: 'bg-zinc-400', row: '' },
 };
 const MANUAL_OPTS = [
-  { k: 'PASS', label: '✅ 符合' },
-  { k: 'FAIL', label: '❌ 不符合' },
-  { k: 'PARTIAL', label: '⚠️ 不完整' },
-  { k: 'NA', label: '➖ 不适用' },
+  { k: 'PASS', label: '符合' },
+  { k: 'FAIL', label: '不符合' },
+  { k: 'PARTIAL', label: '不完整' },
+  { k: 'NA', label: '不适用' },
 ];
 const RECTIFY_STATUS = {
-  FIXED: { label: '✅ 已按要求整改', cls: 'bg-green-100 text-green-800', row: 'bg-green-50/40' },
-  PARTIALLY_FIXED: { label: '⚠️ 部分整改/存疑', cls: 'bg-yellow-100 text-yellow-800', row: 'bg-yellow-50' },
-  NOT_FIXED: { label: '❌ 未整改', cls: 'bg-red-100 text-red-700', row: 'bg-red-50' },
+  FIXED: { label: '已按要求整改', cls: 'bg-emerald-50 text-emerald-800 border-emerald-200', dot: 'bg-emerald-600', row: '' },
+  PARTIALLY_FIXED: { label: '部分整改', cls: 'bg-amber-50 text-amber-800 border-amber-200', dot: 'bg-amber-500', row: 'bg-amber-50/40' },
+  NOT_FIXED: { label: '未整改', cls: 'bg-red-50 text-red-700 border-red-200', dot: 'bg-red-600', row: 'bg-red-50/50' },
 };
 
 async function api(url, opt = {}) {
@@ -188,15 +229,15 @@ const ResultView = {
     const md = computed(() => window.marked ? marked.parse(props.rec?.raw || '')
       : '<pre>' + (props.rec?.raw || '').replace(/</g, '&lt;') + '</pre>');
     const cards = computed(() => [
-      { k: 'ALL', label: '总条款数', v: s.value.total, cls: 'text-slate-800 border-slate-300' },
-      { k: 'PASS', label: '✅ 符合', v: s.value.pass, cls: 'text-green-700 border-green-300' },
-      { k: 'PARTIAL', label: '⚠️ 不完整', v: s.value.partial, cls: 'text-yellow-700 border-yellow-300' },
-      { k: 'FAIL', label: '❌ 不符合', v: s.value.fail, cls: 'text-red-700 border-red-300' },
-      { k: 'NA', label: '➖ 不适用', v: s.value.na, cls: 'text-slate-600 border-slate-300' },
+      { k: 'ALL', label: '总条款', v: s.value.total, numCls: 'text-zinc-900', bar: 'bg-zinc-900' },
+      { k: 'PASS', label: '符合', v: s.value.pass, numCls: 'text-emerald-700', bar: 'bg-emerald-600' },
+      { k: 'PARTIAL', label: '不完整', v: s.value.partial, numCls: 'text-amber-700', bar: 'bg-amber-500' },
+      { k: 'FAIL', label: '不符合', v: s.value.fail, numCls: 'text-red-700', bar: 'bg-red-600' },
+      { k: 'NA', label: '不适用', v: s.value.na, numCls: 'text-zinc-500', bar: 'bg-zinc-400' },
     ]);
     const filters = [
-      { k: 'ALL', label: '全部' }, { k: 'ISSUE', label: '仅看不符合与不完整' }, { k: 'FAIL', label: '❌ 不符合' },
-      { k: 'PARTIAL', label: '⚠️ 不完整' }, { k: 'PASS', label: '✅ 符合' }, { k: 'NA', label: '➖ 不适用' },
+      { k: 'ALL', label: '全部' }, { k: 'ISSUE', label: '不符合与不完整' }, { k: 'FAIL', label: '不符合' },
+      { k: 'PARTIAL', label: '不完整' }, { k: 'PASS', label: '符合' }, { k: 'NA', label: '不适用' },
     ];
     return {
       filter, items, shown, issues, langIssues, recheck, rectCounts, stdBox, stdHtml, copyStdHtml, s, md, cards, filters,
@@ -205,29 +246,45 @@ const ResultView = {
   },
 };
 
-createApp({
+const app = createApp({
   components: { ResultView },
   setup() {
     const NAV = [
-      { k: 'manual', icon: '📄', label: '说明书合规检查' },
-      { k: 'label', icon: '🏷️', label: '标签合规检查' },
-      { k: 'orders', icon: '📋', label: '单号管理' },
-      { k: 'standards', icon: '📚', label: '标准库管理' },
-      { k: 'prompts', icon: '🧠', label: '提示词配置' },
-      { k: 'settings', icon: '⚙️', label: 'API 设置' },
-      { k: 'history', icon: '🕘', label: '历史记录' },
+      { k: 'manual', icon: 'file-text', label: '说明书检查', group: 'work' },
+      { k: 'label', icon: 'tag', label: '标签检查', group: 'work' },
+      { k: 'orders', icon: 'clipboard', label: '单号管理', group: 'work' },
+      { k: 'standards', icon: 'book', label: '标准库', group: 'sys' },
+      { k: 'prompts', icon: 'sliders', label: '提示词', group: 'sys' },
+      { k: 'settings', icon: 'settings', label: 'API 配置', group: 'sys' },
+      { k: 'history', icon: 'clock', label: '历史记录', group: 'sys' },
     ];
     const CAT = { manual: '说明书', label: '标签' };
+    const launched = ref(false);
     const view = ref('manual');
     const viewTitle = computed(() => NAV.find(n => n.k === view.value).label);
+    function enterWorkbench(target = 'manual') {
+      if (target === 'orders') orderDetail.value = null;
+      view.value = target;
+      launched.value = true;
+    }
+    async function enterOrder(orderNo) {
+      launched.value = true;
+      await openOrder(orderNo);
+    }
+    function onSpotMove(e) {
+      const r = e.currentTarget.getBoundingClientRect();
+      e.currentTarget.style.setProperty('--mx', (e.clientX - r.left) + 'px');
+      e.currentTarget.style.setProperty('--my', (e.clientY - r.top) + 'px');
+    }
 
     // ---------- 提示 ----------
     const toasts = ref([]);
     function dismissToast(id) { toasts.value = toasts.value.filter(x => x.id !== id); }
     function toast(msg, type = 'ok') {
       const id = Date.now() + Math.random();
-      toasts.value.push({ id, msg, type });
-      setTimeout(() => dismissToast(id), type === 'err' ? 8000 : 5000);
+      const dur = type === 'err' ? 8000 : 5000;
+      toasts.value.push({ id, msg, type, dur });
+      setTimeout(() => dismissToast(id), dur);
     }
     async function safe(fn) { try { return await fn(); } catch (e) { toast(e.message, 'err'); } }
 
@@ -375,7 +432,7 @@ createApp({
       if (w.mode !== 'vision') return 0;
       return w.files.reduce((n, f) => n + (f.type === 'pdf' ? (rangeInfo(f).count || 0) : f.images), 0);
     }
-    const fileIcon = t => ({ pdf: '📕', docx: '📘', xlsx: '📗', image: '🖼️' }[t] || '📄');
+    const fileIcon = t => ({ pdf: 'file-text', docx: 'file-text', xlsx: 'table', image: 'image' }[t] || 'file-text');
     function fileDesc(f) {
       if (f.type === 'pdf') return `PDF · 共 ${f.pages} 页`;
       if (f.type === 'image') return '图片';
@@ -502,14 +559,18 @@ createApp({
       loadOrders();
     }
     function orderCatBadge(latest) {
-      if (!latest) return { text: '未核查', cls: 'bg-slate-100 text-slate-500' };
-      const r = `第${latest.round || 1}轮`;
-      if (latest.unstructured) return { text: `${r} · 非结构化`, cls: 'bg-orange-100 text-orange-700' };
-      if (!latest.fail_count && !latest.partial_count) return { text: `${r} · ✅ 全部符合`, cls: 'bg-green-100 text-green-800' };
+      if (!latest) return { text: '未核查', cls: 'bg-zinc-100 text-zinc-500 border-zinc-200', dot: 'bg-zinc-400' };
+      const r = `第 ${latest.round || 1} 轮`;
+      if (latest.unstructured) return { text: `${r} · 非结构化`, cls: 'bg-amber-50 text-amber-800 border-amber-200', dot: 'bg-amber-500' };
+      if (!latest.fail_count && !latest.partial_count) return { text: `${r} · 全部符合`, cls: 'bg-emerald-50 text-emerald-800 border-emerald-200', dot: 'bg-emerald-600' };
       const parts = [];
-      if (latest.fail_count) parts.push(`❌${latest.fail_count}`);
-      if (latest.partial_count) parts.push(`⚠️${latest.partial_count}`);
-      return { text: `${r} · ${parts.join(' ')}`, cls: latest.fail_count ? 'bg-red-100 text-red-700' : 'bg-yellow-100 text-yellow-800' };
+      if (latest.fail_count) parts.push(`不符合 ${latest.fail_count}`);
+      if (latest.partial_count) parts.push(`不完整 ${latest.partial_count}`);
+      return {
+        text: `${r} · ${parts.join(' / ')}`,
+        cls: latest.fail_count ? 'bg-red-50 text-red-700 border-red-200' : 'bg-amber-50 text-amber-800 border-amber-200',
+        dot: latest.fail_count ? 'bg-red-600' : 'bg-amber-500',
+      };
     }
 
     // ---------- 提示词 ----------
@@ -544,7 +605,7 @@ createApp({
     onMounted(() => { loadConfigs(); loadStandards(); loadOrders(); loadPrompt('manual'); loadPrompt('label'); });
 
     return {
-      NAV, CAT, view, viewTitle, toasts, toast, dismissToast,
+      NAV, CAT, launched, view, viewTitle, enterWorkbench, enterOrder, onSpotMove, toasts, toast, dismissToast,
       configs, activeCfg, activate, modelOpen, modelQuery, filteredModels, selectModel, openModel, refreshing, refreshModels,
       testResults, testCfg, cfgForm, editCfg, saveCfg, delCfg,
       standards, stdTab, stdQuery, stdList, stdForm, editStd, saveStd, copyStd, delStd,
@@ -555,4 +616,6 @@ createApp({
       history, histQuery, histDetail, loadHistory, openHist, delHist,
     };
   },
-}).mount('#app');
+});
+app.component('UiIcon', UiIcon);
+app.mount('#app');
