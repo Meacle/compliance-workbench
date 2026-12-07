@@ -577,7 +577,7 @@
                 <th class="py-2.5 px-3 text-left w-48">说明书状态</th>
                 <th class="py-2.5 px-3 text-left w-48">标签状态</th>
                 <th class="py-2.5 px-3 text-left w-40">最近更新</th>
-                <th class="py-2.5 px-4 text-right w-40">操作</th>
+                <th class="py-2.5 px-4 text-right w-56">操作</th>
               </tr></thead>
               <tbody class="divide-y divide-zinc-100">
                 <tr v-for="o in orders" :key="o.id" class="hover:bg-zinc-50/70 transition-colors">
@@ -602,6 +602,8 @@
                   </td>
                   <td class="py-2.5 px-3 text-xs text-zinc-500 num">{{ o.updated_at }}</td>
                   <td class="py-2.5 px-4 text-right space-x-1.5 whitespace-nowrap">
+                    <a v-if="o.manual_latest || o.label_latest" class="btn btn-ghost !py-1 !px-2 text-xs"
+                       :href="'/api/orders/' + encodeURIComponent(o.order_no) + '/export'" title="一键导出该单号说明书与标签合并 Word 报告">合并Word</a>
                     <button class="btn btn-ghost !py-1 !px-2.5 text-xs" @click="openOrder(o.order_no)">进入</button>
                     <button class="btn btn-danger !py-1 !px-2 text-xs" @click="delOrder(o)">删除</button>
                   </td>
@@ -643,6 +645,60 @@
               </div>
             </div>
           </div>
+
+          <!-- 单号合并一键输出（说明书 + 标签 Word 报告与高亮邮件文字） -->
+          <section v-if="orderDetail.manual.length || orderDetail.label.length" class="panel p-4 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div class="space-y-1.5">
+                <div class="flex flex-wrap items-center gap-2">
+                  <h3 class="text-[13.5px] font-semibold text-zinc-900">单号合并一键输出（说明书 + 标签）</h3>
+                  <span v-if="orderCombinedInfo.hasManual && orderCombinedInfo.hasLabel" class="badge bg-emerald-50 text-emerald-800 border-emerald-200">说明书 + 标签已齐备</span>
+                  <span v-else class="badge bg-zinc-100 text-zinc-600 border-zinc-200">当前仅含{{ orderCombinedInfo.hasManual ? '说明书' : '标签' }}记录</span>
+                  <span v-if="orderCombinedInfo.unreviewedLabels.length" class="badge bg-amber-50 text-amber-800 border-amber-200">
+                    {{ orderCombinedInfo.unreviewedLabels.join('、') }}待人工复核（当前按 AI/已保存判定输出）
+                  </span>
+                </div>
+                <div class="flex flex-wrap items-center gap-3 text-xs text-zinc-500">
+                  <div v-if="orderDetail.manual.length" class="flex items-center gap-1.5">
+                    <span>说明书：</span>
+                    <div class="sel-wrap">
+                      <select class="inp !h-7 !w-auto !py-0 !pl-2 !pr-7 text-xs num" v-model="comboSel.manual_id">
+                        <option v-for="r in orderDetail.manual" :key="r.id" :value="r.id">第 {{ r.round || 1 }} 轮 · {{ r.standard_name }}</option>
+                      </select>
+                      <ui-icon name="chevron-down" cls="sel-caret w-3 h-3 text-zinc-400"></ui-icon>
+                    </div>
+                  </div>
+                  <div v-if="orderDetail.label.length" class="flex items-center gap-1.5">
+                    <span>标签：</span>
+                    <div class="sel-wrap">
+                      <select class="inp !h-7 !w-auto !py-0 !pl-2 !pr-7 text-xs num" v-model="comboSel.label_id">
+                        <option v-for="r in orderDetail.label" :key="r.id" :value="r.id">第 {{ r.round || 1 }} 轮 · {{ r.standard_name }}</option>
+                      </select>
+                      <ui-icon name="chevron-down" cls="sel-caret w-3 h-3 text-zinc-400"></ui-icon>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <button class="btn btn-ghost text-xs" @click="comboPreviewOpen = !comboPreviewOpen" :disabled="!orderCombinedStd.previewHtml">
+                  <ui-icon name="file-text" cls="w-3.5 h-3.5"></ui-icon>
+                  <span>{{ comboPreviewOpen ? '收起高亮预览' : '预览合并高亮文字' }}</span>
+                </button>
+                <button class="btn btn-ghost text-xs" @click="copyOrderCombinedHtml" :disabled="!orderCombinedStd.emailHtml">
+                  <ui-icon name="copy" cls="w-3.5 h-3.5"></ui-icon>
+                  <span>一键复制合并高亮文字</span>
+                </button>
+                <a class="btn btn-primary text-xs" :href="orderCombinedExportUrl">
+                  <ui-icon name="download" cls="w-3.5 h-3.5"></ui-icon>
+                  <span>一键导出合并 Word 报告</span>
+                </a>
+              </div>
+            </div>
+            <div v-if="comboPreviewOpen && orderCombinedStd.previewHtml" class="rounded-lg border border-zinc-200 bg-zinc-50/70 p-5 space-y-2">
+              <div class="text-xs text-zinc-400">已合并当前选中的说明书与标签标准原文，高亮项附带差异/缺失说明，兼容 Outlook / Foxmail / 网页邮箱直接粘贴</div>
+              <div ref="comboStdBox" class="max-w-[92ch] text-xs font-mono leading-[1.7] select-text text-zinc-800" v-html="orderCombinedStd.previewHtml"></div>
+            </div>
+          </section>
 
           <!-- 当前类别无记录 -->
           <div v-if="!orderRounds.length" class="panel py-12 text-center space-y-3">
@@ -1234,15 +1290,15 @@
         <div v-if="stdHtml" class="pt-3 border-t border-zinc-200/80 space-y-2.5 reveal-in" style="--i:2">
           <div class="flex items-center justify-between gap-2">
             <div>
-              <h3 class="text-[13.5px] font-semibold text-zinc-900">邮件通知用：纯文字标准原文（缺失/不完整项已高亮）</h3>
-              <p class="text-xs text-zinc-400 mt-0.5">可直接复制到邮件中发送给客户</p>
+              <h3 class="text-[13.5px] font-semibold text-zinc-900">邮件通知用：纯文字标准原文（缺失/不完整项已高亮并附差异说明）</h3>
+              <p class="text-xs text-zinc-400 mt-0.5">已兼容 Outlook / Foxmail / 网页邮箱换行与高亮格式，点击按钮复制后可直接粘贴发送给客户</p>
             </div>
             <button class="btn btn-ghost text-xs" @click="copyStdHtml">
               <ui-icon name="copy" cls="w-3.5 h-3.5"></ui-icon><span>复制带高亮内容</span>
             </button>
           </div>
           <div class="rounded-lg border border-zinc-200 bg-zinc-50/70 p-5">
-            <div ref="stdBox" class="max-w-[84ch] text-xs font-mono leading-[1.7] whitespace-pre-wrap select-text text-zinc-800" v-html="stdHtml"></div>
+            <div ref="stdBox" class="max-w-[92ch] text-xs font-mono leading-[1.7] select-text text-zinc-800" v-html="stdHtml"></div>
           </div>
         </div>
       </template>
@@ -1257,6 +1313,6 @@
   </section>
 </script>
 
-<script src="/static/app.js?v=7"></script>
+<script src="/static/app.js?v=9"></script>
 </body>
 </html>

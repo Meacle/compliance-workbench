@@ -99,44 +99,310 @@ function escHtml(s) {
   return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-function buildHighlightedStdHtml(fullText, issues) {
-  const text = (fullText || '').trim();
-  if (!text) return '';
-  const marks = new Array(text.length).fill(null);
-  const findSpan = needle => {
-    needle = (needle || '').trim();
-    if (!needle) return null;
-    let i = text.indexOf(needle);
-    if (i !== -1) return [i, i + needle.length];
-    i = text.toLowerCase().indexOf(needle.toLowerCase());
-    if (i !== -1) return [i, i + needle.length];
-    const tokens = needle.split(/\s+/).filter(Boolean);
-    for (const toks of tokens.length >= 5 ? [tokens, tokens.slice(1)] : [tokens]) {
-      const re = new RegExp(toks.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+'), 'i');
-      const m = re.exec(text);
-      if (m) return [m.index, m.index + m[0].length];
+function escHtmlPreserveSpaces(s) {
+  return escHtml(s)
+    .replace(/\t/g, '&nbsp;&nbsp;&nbsp;&nbsp;')
+    .replace(/^ +/gm, m => '&nbsp;'.repeat(m.length))
+    .replace(/ {2,}/g, m => ' ' + '&nbsp;'.repeat(m.length - 1));
+}
+
+function normalizeMatchText(s) {
+  return String(s || '')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/\u00a0/g, ' ');
+}
+
+function findSpanInText(text, normText, needle) {
+  needle = (needle || '').trim();
+  if (!needle) return null;
+  const searchIn = (hay, nd) => {
+    let i = hay.indexOf(nd);
+    if (i !== -1) return [i, i + nd.length];
+    i = hay.toLowerCase().indexOf(nd.toLowerCase());
+    if (i !== -1) return [i, i + nd.length];
+    const tokens = nd.split(/\s+/).filter(Boolean);
+    const tryTokens = (toks, optTrailPunct = false) => {
+      if (!toks.length) return null;
+      const esc = toks.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+      const pat = esc.join('\\s+') + (optTrailPunct ? '[.;:,]?' : '');
+      const m = new RegExp(pat, 'i').exec(hay);
+      return m ? [m.index, m.index + m[0].length] : null;
+    };
+    const candidates = tokens.length >= 5 ? [tokens, tokens.slice(1)] : [tokens];
+    for (const toks of candidates) {
+      const hit = tryTokens(toks, false);
+      if (hit) return hit;
+    }
+    for (const toks of candidates) {
+      const stripped = toks.slice();
+      const last = stripped[stripped.length - 1].replace(/[.;:,]+$/, '');
+      if (last && last !== stripped[stripped.length - 1]) {
+        stripped[stripped.length - 1] = last;
+        const hit = tryTokens(stripped, true);
+        if (hit) return hit;
+      }
     }
     return null;
   };
+  return searchIn(text, needle) || searchIn(normText, normalizeMatchText(needle));
+}
+
+function formatIssueNote(item) {
+  const st = item._st || item.manual_status || item.status;
+  const label = st === 'FAIL' ? '不符合' : '不完整';
+  let gap = (item.gap_analysis || '').trim();
+  if (!gap || ((item.status === 'PASS' || item.status === 'NA') && /^(满足要求|符合要求|符合|适用性待确认)[。.]?$/.test(gap))) {
+    const req = (item.requirement_cn || '').trim();
+    gap = req ? `人工复核判定为${label}（要求：${req}）` : `人工复核判定为${label}，请核查补充`;
+  }
+  return { st, label, gap };
+}
+
+function buildHighlightedStd(fullText, issues) {
+  const text = (fullText || '').replace(/\r\n?/g, '\n').trim();
+  if (!text) return { previewHtml: '', emailHtml: '', plainText: '' };
+
+  const normText = normalizeMatchText(text);
+  const rawLines = text.split('\n');
+  const lines = [];
+  let offset = 0;
+  for (let li = 0; li < rawLines.length; li++) {
+    const body = rawLines[li];
+    lines.push({ start: offset, end: offset + body.length, body, notes: [] });
+    offset += body.length + 1;
+  }
+  const lineIndexAt = charIdx => {
+    for (let li = 0; li < lines.length; li++) {
+      if (charIdx <= lines[li].end) return li;
+    }
+    return lines.length - 1;
+  };
+
+  const marks = new Array(text.length).fill(null);
+  const matched = [];
+  const unmatched = [];
+  const list = issues || [];
+
+  list.forEach((x, idx) => {
+    const st = x._st || x.manual_status || x.status;
+    if (st !== 'FAIL' && st !== 'PARTIAL') return;
+    const span = findSpanInText(text, normText, x.standard_text);
+    if (span) matched.push({ span, item: x, st, idx });
+    else unmatched.push(x);
+  });
+
+  // FAIL 优先级高于 PARTIAL
   for (const st of ['PARTIAL', 'FAIL']) {
-    for (const x of issues) {
-      if ((x._st || x.status) !== st) continue;
-      const span = findSpan(x.standard_text);
-      if (span) for (let k = span[0]; k < span[1]; k++) marks[k] = st;
+    for (const m of matched) {
+      if (m.st !== st) continue;
+      for (let k = m.span[0]; k < m.span[1]; k++) marks[k] = st;
     }
   }
-  let html = '', i = 0;
-  while (i < text.length) {
-    const m = marks[i];
-    let j = i + 1;
-    while (j < text.length && marks[j] === m) j++;
-    const seg = escHtml(text.slice(i, j));
-    if (m === 'FAIL') html += `<mark style="background:#fef08a;color:#991b1b;font-weight:600">${seg}</mark>`;
-    else if (m === 'PARTIAL') html += `<mark style="background:#fef08a;color:#713f12;font-weight:600">${seg}</mark>`;
-    else html += seg;
-    i = j;
+
+  matched.sort((a, b) => (a.span[0] - b.span[0]) || (a.idx - b.idx));
+  for (const m of matched) {
+    const endLine = lineIndexAt(Math.max(m.span[0], m.span[1] - 1));
+    const note = formatIssueNote(m.item);
+    const exists = lines[endLine].notes.some(n => n.st === note.st && n.gap === note.gap);
+    if (!exists) lines[endLine].notes.push(note);
   }
-  return html;
+
+  const EMAIL_FONT = "Calibri,'Microsoft YaHei',Arial,sans-serif";
+  const PREVIEW_NOTE_FONT = "-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif";
+
+  const renderHighlight = (segHtml, st, forEmail) => {
+    const bg = forEmail ? 'background:yellow;background-color:#ffff00;mso-highlight:yellow;' : 'background-color:#fef08a;mso-highlight:yellow;';
+    const color = st === 'FAIL' ? (forEmail ? '#c0392b' : '#991b1b') : (forEmail ? '#b45309' : '#92400e');
+    return `<span style="${bg}color:${color};font-weight:bold;"><b>${segHtml}</b></span>`;
+  };
+
+  const renderNote = (note, forEmail) => {
+    const color = note.st === 'FAIL' ? (forEmail ? '#c0392b' : '#b91c1c') : '#b45309';
+    if (forEmail) {
+      return `<p style="margin:0 0 6pt 0;padding:0;line-height:1.5;font-family:${EMAIL_FONT};font-size:10pt;color:${color};">&nbsp;&nbsp;→ <span style="color:${color};font-weight:bold;"><b>【${note.label}】差异/缺失说明：</b></span>${escHtml(note.gap)}</p>`;
+    }
+    return `<p style="margin:0 0 7px 0;padding:0;line-height:1.6;color:${color};font-family:${PREVIEW_NOTE_FONT};">&nbsp;&nbsp;→ <b>【${note.label}】差异/缺失说明：</b>${escHtml(note.gap)}</p>`;
+  };
+
+  const previewParts = [];
+  const emailParts = [];
+  const plainParts = [];
+
+  for (const line of lines) {
+    const { start, body, notes } = line;
+    let pLine = '';
+    let eLine = '';
+    if (body.length) {
+      let i = 0;
+      while (i < body.length) {
+        const mk = marks[start + i];
+        let j = i + 1;
+        while (j < body.length && marks[start + j] === mk) j++;
+        const seg = escHtmlPreserveSpaces(body.slice(i, j));
+        if (mk) {
+          pLine += renderHighlight(seg, mk, false);
+          eLine += renderHighlight(seg, mk, true);
+        } else {
+          pLine += seg;
+          eLine += seg;
+        }
+        i = j;
+      }
+    }
+    const pMargin = notes.length ? '0 0 2px 0' : '0 0 4px 0';
+    const eMargin = notes.length ? '0 0 2pt 0' : '0 0 4pt 0';
+    previewParts.push(`<p style="margin:${pMargin};padding:0;line-height:1.65;">${pLine || '&nbsp;'}</p>`);
+    emailParts.push(`<p style="margin:${eMargin};padding:0;line-height:1.5;font-family:${EMAIL_FONT};font-size:10.5pt;color:#222222;">${eLine || '&nbsp;'}</p>`);
+    plainParts.push(body);
+
+    for (const note of notes) {
+      previewParts.push(renderNote(note, false));
+      emailParts.push(renderNote(note, true));
+      plainParts.push(`  → 【${note.label}】差异/缺失说明：${note.gap}`);
+    }
+  }
+
+  if (unmatched.length) {
+    const headText = '（以下不符合/不完整条款未能自动匹配到上方原文，附列于此：）';
+    previewParts.push(`<p style="margin:10px 0 4px 0;padding:0;line-height:1.6;color:#64748b;font-family:${PREVIEW_NOTE_FONT};"><b>${headText}</b></p>`);
+    emailParts.push(`<p style="margin:8pt 0 4pt 0;padding:0;line-height:1.5;font-family:${EMAIL_FONT};font-size:10pt;color:#5d6d7e;"><b>${headText}</b></p>`);
+    plainParts.push('', headText);
+    for (const x of unmatched) {
+      const note = formatIssueNote(x);
+      const rawClause = ((x.clause ? `[${x.clause}] ` : '') + (x.standard_text || x.requirement_cn || '')).trim();
+      const seg = escHtmlPreserveSpaces(rawClause);
+      previewParts.push(`<p style="margin:0 0 2px 0;padding:0;line-height:1.65;">${renderHighlight(seg, note.st, false)}</p>`);
+      emailParts.push(`<p style="margin:0 0 2pt 0;padding:0;line-height:1.5;font-family:${EMAIL_FONT};font-size:10.5pt;color:#222222;">${renderHighlight(seg, note.st, true)}</p>`);
+      plainParts.push(rawClause);
+      previewParts.push(renderNote(note, false));
+      emailParts.push(renderNote(note, true));
+      plainParts.push(`  → 【${note.label}】差异/缺失说明：${note.gap}`);
+    }
+  }
+
+  const emailBodyHtml = emailParts.join('');
+  return {
+    previewHtml: previewParts.join(''),
+    emailBodyHtml,
+    emailHtml: `<div style="font-family:${EMAIL_FONT};font-size:10.5pt;color:#222222;line-height:1.5;">${emailBodyHtml}</div>`,
+    plainText: plainParts.join('\n'),
+  };
+}
+
+function buildCombinedHighlightedStd(order, manualRec, labelRec) {
+  const sections = [
+    manualRec ? { title: '说明书', rec: manualRec } : null,
+    labelRec ? { title: '标签', rec: labelRec } : null,
+  ].filter(Boolean);
+  if (!order || !sections.length) return { previewHtml: '', emailHtml: '', plainText: '' };
+
+  const EMAIL_FONT = "Calibri,'Microsoft YaHei',Arial,sans-serif";
+  const PREVIEW_HEAD_FONT = "-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif";
+  const project = (order.project || '').trim() || sections.map(s => (s.rec.project || '').trim()).find(Boolean) || '';
+  const topLine = `【单号】${order.order_no}` + (project ? `    【样品型号】${project}` : '');
+
+  const previewParts = [
+    `<p style="margin:0 0 10px 0;padding:0;line-height:1.6;color:#18181b;font-family:${PREVIEW_HEAD_FONT};font-size:13px;"><b>${escHtmlPreserveSpaces(topLine)}</b></p>`,
+  ];
+  const emailParts = [
+    `<p style="margin:0 0 8pt 0;padding:0;line-height:1.5;font-family:${EMAIL_FONT};font-size:11pt;color:#1f3864;"><b>${escHtmlPreserveSpaces(topLine)}</b></p>`,
+  ];
+  const plainParts = [topLine];
+
+  const cnNums = ['一', '二'];
+  sections.forEach((sec, idx) => {
+    const rec = sec.rec;
+    const roundNo = rec.round || 1;
+    const stdName = (rec.standard_name || '').trim();
+    const secHead = `========== ${cnNums[idx]}、${sec.title}标准原文（${stdName ? stdName + ' · ' : ''}第 ${roundNo} 轮）==========`;
+    if (idx > 0) {
+      previewParts.push('<p style="margin:0 0 6px 0;padding:0;line-height:1.5;">&nbsp;</p>');
+      emailParts.push(`<p style="margin:0 0 6pt 0;padding:0;line-height:1.5;font-family:${EMAIL_FONT};font-size:10.5pt;">&nbsp;</p>`);
+      plainParts.push('');
+    }
+    previewParts.push(`<p style="margin:${idx > 0 ? '4px' : '0'} 0 6px 0;padding:0;line-height:1.6;color:#1f3864;font-family:${PREVIEW_HEAD_FONT};"><b>${escHtml(secHead)}</b></p>`);
+    emailParts.push(`<p style="margin:${idx > 0 ? '4pt' : '0'} 0 6pt 0;padding:0;line-height:1.5;font-family:${EMAIL_FONT};font-size:10.5pt;color:#1f3864;"><b>${escHtml(secHead)}</b></p>`);
+    plainParts.push('', secHead);
+
+    const items = rec.result?.items;
+    if (!Array.isArray(items)) {
+      const msg = '（该轮次为非结构化输出，请查看 Word 报告或进入对应轮次查看原输出）';
+      previewParts.push(`<p style="margin:0 0 6px 0;padding:0;line-height:1.6;color:#92400e;font-family:${PREVIEW_HEAD_FONT};">${msg}</p>`);
+      emailParts.push(`<p style="margin:0 0 6pt 0;padding:0;line-height:1.5;font-family:${EMAIL_FONT};font-size:10pt;color:#b45309;">${msg}</p>`);
+      plainParts.push(msg);
+      return;
+    }
+    const issues = items.filter(x => {
+      const st = x.manual_status || x.status;
+      return st === 'FAIL' || st === 'PARTIAL';
+    });
+    const sub = buildHighlightedStd(rec.standard_content, issues);
+    if (sub.previewHtml) {
+      previewParts.push(sub.previewHtml);
+      emailParts.push(sub.emailBodyHtml);
+      plainParts.push(sub.plainText);
+    } else {
+      const emptyMsg = '（该记录未保存标准原文内容，请查看 Word 报告）';
+      previewParts.push(`<p style="margin:0 0 6px 0;padding:0;line-height:1.6;color:#64748b;font-family:${PREVIEW_HEAD_FONT};">${emptyMsg}</p>`);
+      emailParts.push(`<p style="margin:0 0 6pt 0;padding:0;line-height:1.5;font-family:${EMAIL_FONT};font-size:10pt;color:#5d6d7e;">${emptyMsg}</p>`);
+      plainParts.push(emptyMsg);
+    }
+  });
+
+  return {
+    previewHtml: previewParts.join(''),
+    emailHtml: `<div style="font-family:${EMAIL_FONT};font-size:10.5pt;color:#222222;line-height:1.5;">${emailParts.join('')}</div>`,
+    plainText: plainParts.join('\n'),
+  };
+}
+
+async function copyRichToClipboard(emailHtml, plainText, targetEl = null) {
+  if (!emailHtml) return false;
+  let copied = false;
+  // 优先通过 copy 事件写入原始 HTML，保留 Outlook/Word 专用的 mso-highlight 与逐行 <p> 结构，并兼容非 HTTPS 局域网环境
+  const onCopy = (e) => {
+    if (!e.clipboardData) return;
+    e.preventDefault();
+    e.clipboardData.setData('text/html', emailHtml);
+    e.clipboardData.setData('text/plain', plainText);
+    copied = true;
+  };
+  let tempEl = null;
+  let el = targetEl;
+  if (!el) {
+    tempEl = document.createElement('div');
+    tempEl.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;pointer-events:none;';
+    tempEl.textContent = plainText || ' ';
+    document.body.appendChild(tempEl);
+    el = tempEl;
+  }
+  document.addEventListener('copy', onCopy);
+  try {
+    const r = document.createRange();
+    r.selectNodeContents(el);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(r);
+    document.execCommand('copy');
+    sel.removeAllRanges();
+  } catch (_) {
+    // 交由下方 ClipboardItem 回退
+  } finally {
+    document.removeEventListener('copy', onCopy);
+    if (tempEl && tempEl.parentNode) tempEl.parentNode.removeChild(tempEl);
+  }
+  if (!copied && navigator.clipboard && window.ClipboardItem) {
+    try {
+      await navigator.clipboard.write([new ClipboardItem({
+        'text/html': new Blob([emailHtml], { type: 'text/html' }),
+        'text/plain': new Blob([plainText], { type: 'text/plain' }),
+      })]);
+      copied = true;
+    } catch (_) {}
+  }
+  return copied;
 }
 
 const ResultView = {
@@ -185,7 +451,8 @@ const ResultView = {
       };
     });
     const stdBox = ref(null);
-    const stdHtml = computed(() => buildHighlightedStdHtml(props.rec?.standard_content, issues.value));
+    const stdData = computed(() => buildHighlightedStd(props.rec?.standard_content, issues.value));
+    const stdHtml = computed(() => stdData.value.previewHtml);
     async function confirmReview() {
       saving.value = true;
       try {
@@ -202,20 +469,11 @@ const ResultView = {
     }
     async function copyStdHtml() {
       const el = stdBox.value;
-      if (!el) return;
-      try {
-        if (navigator.clipboard && window.ClipboardItem) {
-          await navigator.clipboard.write([new ClipboardItem({
-            'text/html': new Blob([`<div style="white-space:pre-wrap;font-family:Calibri,Arial,sans-serif;font-size:10pt">${el.innerHTML}</div>`], { type: 'text/html' }),
-            'text/plain': new Blob([el.innerText], { type: 'text/plain' }),
-          })]);
-        } else {
-          const r = document.createRange(); r.selectNodeContents(el);
-          const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
-          document.execCommand('copy'); sel.removeAllRanges();
-        }
-        emit('notify', '已复制带高亮的标准原文，可直接粘贴到邮件');
-      } catch (e) { emit('notify', '复制失败，请手动选中下方文本按 Ctrl+C 复制', 'err'); }
+      const { emailHtml, plainText } = stdData.value;
+      if (!el || !emailHtml) return;
+      const copied = await copyRichToClipboard(emailHtml, plainText, el);
+      if (copied) emit('notify', '已复制带高亮与差异说明的标准原文，可直接粘贴到邮件');
+      else emit('notify', '复制失败，请手动选中下方文本按 Ctrl+C 复制', 'err');
     }
     const s = computed(() => {
       const arr = items.value;
@@ -468,6 +726,9 @@ const app = createApp({
     const orders = ref([]), orderQuery = ref(''), orderDetail = ref(null);
     const orderTab = ref('manual'), activeRoundId = ref(null);
     const orderEdit = reactive({ project: '', note: '' });
+    const comboSel = reactive({ manual_id: null, label_id: null });
+    const comboPreviewOpen = ref(false);
+    const comboStdBox = ref(null);
     const rc = reactive({ parent_id: null, files: [], mode: 'vision', spellcheck: false, uploading: false, loading: false, error: '', elapsed: 0, dragging: false });
     const loadOrders = () => safe(async () => { orders.value = await api('/api/orders?q=' + encodeURIComponent(orderQuery.value)); });
     const orderRounds = computed(() => orderDetail.value ? (orderDetail.value[orderTab.value] || []) : []);
@@ -480,6 +741,40 @@ const app = createApp({
         return st === 'FAIL' || st === 'PARTIAL';
       });
     });
+    const orderCombinedManualRec = computed(() => {
+      const list = orderDetail.value?.manual || [];
+      if (!list.length) return null;
+      return list.find(r => r.id === comboSel.manual_id) || list[0];
+    });
+    const orderCombinedLabelRec = computed(() => {
+      const list = orderDetail.value?.label || [];
+      if (!list.length) return null;
+      return list.find(r => r.id === comboSel.label_id) || list[0];
+    });
+    const orderCombinedInfo = computed(() => {
+      const m = orderCombinedManualRec.value;
+      const l = orderCombinedLabelRec.value;
+      const unreviewedLabels = [];
+      if (m && m.result && !m.result.reviewed) unreviewedLabels.push('说明书');
+      if (l && l.result && !l.result.reviewed) unreviewedLabels.push('标签');
+      return { hasManual: !!m, hasLabel: !!l, unreviewedLabels };
+    });
+    const orderCombinedStd = computed(() => buildCombinedHighlightedStd(orderDetail.value, orderCombinedManualRec.value, orderCombinedLabelRec.value));
+    const orderCombinedExportUrl = computed(() => {
+      if (!orderDetail.value) return '#';
+      const params = new URLSearchParams();
+      if (orderCombinedManualRec.value) params.set('manual_id', String(orderCombinedManualRec.value.id));
+      if (orderCombinedLabelRec.value) params.set('label_id', String(orderCombinedLabelRec.value.id));
+      const qs = params.toString();
+      return '/api/orders/' + encodeURIComponent(orderDetail.value.order_no) + '/export' + (qs ? '?' + qs : '');
+    });
+    async function copyOrderCombinedHtml() {
+      const { emailHtml, plainText } = orderCombinedStd.value;
+      if (!emailHtml) return toast('当前单号暂无可复制的高亮标准原文', 'err');
+      const copied = await copyRichToClipboard(emailHtml, plainText, comboStdBox.value);
+      if (copied) toast('已一键复制单号合并高亮文字（含差异说明），可直接粘贴到邮件');
+      else toast('复制失败，请展开高亮预览后手动选中按 Ctrl+C 复制', 'err');
+    }
     function syncOrderTab() {
       const list = orderRounds.value;
       activeRoundId.value = list[0]?.id ?? null;
@@ -493,6 +788,9 @@ const app = createApp({
         orderDetail.value = d;
         orderEdit.project = d.project || '';
         orderEdit.note = d.note || '';
+        comboSel.manual_id = d.manual[0]?.id ?? null;
+        comboSel.label_id = d.label[0]?.id ?? null;
+        comboPreviewOpen.value = false;
         view.value = 'orders';
         orderTab.value = preferCat || (d.manual.length ? 'manual' : (d.label.length ? 'label' : 'manual'));
         syncOrderTab();
@@ -611,6 +909,7 @@ const app = createApp({
       standards, stdTab, stdQuery, stdList, stdForm, editStd, saveStd, copyStd, delStd,
       wb, cw, stdOptions, addStandardRow, removeStandardRow, matchedOrder, onOrderInput, onDrop, onPick, rangeInfo, imageCount, fileIcon, fileDesc, fmtSize, runCheck, fmtTime,
       orders, orderQuery, orderDetail, orderTab, activeRoundId, orderRounds, activeRound, baseRound, basePendingIssues, orderEdit, rc,
+      comboSel, comboPreviewOpen, comboStdBox, orderCombinedInfo, orderCombinedStd, orderCombinedExportUrl, copyOrderCombinedHtml,
       loadOrders, openOrder, saveOrderMeta, delOrder, goInitialCheck, onRcDrop, onRcPick, runRecheck, onOrderRoundUpdated, orderCatBadge,
       promptTab, promptData, savePrompt, resetPrompt,
       history, histQuery, histDetail, loadHistory, openHist, delHist,
