@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import db, llm, parsers, prompts, report
+from . import __version__, db, llm, parsers, prompts, report
 
 STATIC_DIR = db.BASE_DIR / "static"
 CATS = {"manual": "说明书", "label": "标签"}
@@ -41,7 +41,7 @@ async def lifespan(_app):
     yield
 
 
-app = FastAPI(title="轻工产品说明书与标签标准合规检查工作台", lifespan=lifespan)
+app = FastAPI(title="轻工产品说明书与标签标准合规检查工作台", version=__version__, lifespan=lifespan)
 
 
 @app.exception_handler(Exception)
