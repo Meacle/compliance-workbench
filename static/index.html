@@ -33,6 +33,8 @@
   .btn:disabled { opacity: .45; cursor: not-allowed; }
   .btn-primary { background: #18181b; color: #fff; border: 1px solid #18181b; }
   .btn-primary:hover:not(:disabled) { background: #27272a; border-color: #27272a; }
+  .btn-secondary { background: #fff; color: #18181b; border: 1px solid rgba(24, 24, 27, 0.24); }
+  .btn-secondary:hover:not(:disabled) { background: #f4f4f5; border-color: rgba(24, 24, 27, 0.42); }
   .btn-ghost { background: #fff; border: 1px solid #e4e4e7; color: #3f3f46; }
   .btn-ghost:hover:not(:disabled) { background: #fafafa; border-color: #d4d4d8; color: #18181b; }
   .btn-danger { background: #fff; border: 1px solid #fecaca; color: #b91c1c; }
@@ -44,6 +46,15 @@
   }
   .inp:hover { border-color: #d4d4d8; }
   .inp:focus { outline: none; border-color: #18181b; box-shadow: 0 0 0 2px rgba(24, 24, 27, .08); }
+  .sel-wrap { position: relative; display: inline-flex; align-items: center; }
+  .sel-wrap select { appearance: none; -webkit-appearance: none; padding-right: 1.75rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+  .sel-caret { position: absolute; right: .5rem; top: 50%; transform: translateY(-50%); pointer-events: none; }
+  .inp-status {
+    width: 100%; border-width: 1px; border-style: solid; border-radius: .375rem;
+    padding: .25rem 1.5rem .25rem .5rem; font-size: .75rem; line-height: 1.15rem; font-weight: 500;
+    transition: border-color .14s ease, box-shadow .18s var(--ease-expo), background-color .14s ease;
+  }
+  .inp-status:focus { outline: none; box-shadow: 0 0 0 2px rgba(24, 24, 27, .10); }
   .badge {
     display: inline-flex; align-items: center; gap: .35rem;
     padding: .15rem .5rem; border-radius: .375rem; border: 1px solid transparent;
@@ -191,13 +202,13 @@
           <div class="w-6 h-6 rounded bg-zinc-900 text-white flex items-center justify-center text-xs font-semibold">合</div>
           <span class="text-[14px] font-semibold tracking-tight text-zinc-900 whitespace-nowrap">轻工产品合规核查工作台</span>
         </div>
-        <div class="hidden md:flex items-center gap-5 text-xs text-zinc-500 num">
-          <span>本地 SQLite 运行</span>
-          <span>已录标准 <b class="text-zinc-800">{{ standards.length }}</b> 份</span>
-          <span>归档单号 <b class="text-zinc-800">{{ orders.length }}</b> 个</span>
-          <span class="font-mono text-zinc-700 truncate max-w-[200px]">{{ (activeCfg && activeCfg.model) || '未选择模型' }}</span>
+        <div class="flex items-center gap-3">
+          <span class="hidden sm:inline-flex items-center gap-1.5 text-xs font-mono text-zinc-500 truncate max-w-[240px]">
+            <span class="w-1.5 h-1.5 rounded-full" :class="activeCfg && activeCfg.model ? 'bg-emerald-500' : 'bg-zinc-300'"></span>
+            {{ (activeCfg && activeCfg.model) || '未选择模型' }}
+          </span>
+          <button class="btn btn-ghost text-xs" @click="enterWorkbench('settings')">接口配置</button>
         </div>
-        <button class="btn btn-ghost text-xs" @click="enterWorkbench('settings')">接口配置</button>
       </div>
     </header>
 
@@ -209,8 +220,8 @@
           <h1 class="hero-stagger text-3xl sm:text-4xl lg:text-[44px] !leading-[1.35] font-semibold tracking-tight text-zinc-950" style="--i:0">
             说明书与标签多标准核查<br>快速定位遗漏与整改差异
           </h1>
-          <p class="hero-stagger text-[15px] text-zinc-600 leading-relaxed max-w-[46ch]" style="--i:1">
-            面向轻工检测工程师的本地合规工作台。支持多页视觉识图、人工复核判定、客户整改异同对比与高亮 Word 报告导出。
+          <p class="hero-stagger text-[15px] text-zinc-600 leading-relaxed max-w-[50ch]" style="--i:1">
+            面向轻工检测工程师的本地合规工作台，支持多页视觉识图、人工复核判定、客户整改异同对比与高亮 Word 导出。
           </p>
           <div class="hero-stagger flex flex-wrap items-center gap-3 pt-1" style="--i:2">
             <button class="group btn btn-primary !px-5 !py-2.5 text-sm" @click="enterWorkbench('manual')">
@@ -218,8 +229,8 @@
               <span>开始说明书核查</span>
               <ui-icon name="arrow-right" cls="w-4 h-4 cta-arrow"></ui-icon>
             </button>
-            <button class="group btn btn-primary !px-5 !py-2.5 text-sm" @click="enterWorkbench('label')">
-              <ui-icon name="tag" cls="w-4 h-4 opacity-85"></ui-icon>
+            <button class="group btn btn-secondary !px-5 !py-2.5 text-sm" @click="enterWorkbench('label')">
+              <ui-icon name="tag" cls="w-4 h-4 opacity-80"></ui-icon>
               <span>开始标签核查</span>
               <ui-icon name="arrow-right" cls="w-4 h-4 cta-arrow"></ui-icon>
             </button>
@@ -234,31 +245,31 @@
         </div>
       </section>
 
-      <!-- 非对称 3 格快速入口 Bento（6 + 3 + 3，视觉层次分明） -->
+      <!-- 非对称 3 格快速入口 Bento（6 + 3 + 3，统一纯白表面与细边框） -->
       <section class="grid grid-cols-1 md:grid-cols-12 gap-4">
-        <!-- 格 1：深色主焦点格 - 继续最近单号 -->
-        <div class="hero-stagger spot-tile spot-tile-dark md:col-span-6 rounded-lg bg-zinc-900 text-zinc-100 border border-zinc-800 p-5 flex flex-col justify-between gap-4"
+        <!-- 格 1：最近核查单号（宽幅主卡片） -->
+        <div class="hero-stagger spot-tile md:col-span-6 rounded-lg bg-white text-zinc-900 border border-zinc-200/90 p-5 flex flex-col justify-start gap-3.5"
              style="--i:3" @mousemove="onSpotMove">
           <div class="flex items-center justify-between gap-2">
-            <div class="text-sm font-semibold text-white">最近核查单号</div>
-            <span class="text-xs text-zinc-400 num">共 {{ orders.length }} 个归档单号</span>
+            <div class="text-sm font-semibold text-zinc-900">最近核查单号</div>
+            <span class="text-xs text-zinc-500 num">共 {{ orders.length }} 个归档单号</span>
           </div>
           <div v-if="orders.length" class="space-y-2">
             <button v-for="o in orders.slice(0, 2)" :key="o.id" @click="enterOrder(o.order_no)"
-                    class="group w-full text-left px-3 py-2 rounded-md bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 flex items-center justify-between gap-3 transition-colors">
+                    class="group w-full text-left px-3 py-2 rounded-md bg-zinc-50/90 hover:bg-zinc-100/90 border border-zinc-200/80 flex items-center justify-between gap-3 transition-colors">
               <div class="min-w-0">
-                <div class="font-mono text-xs font-medium text-white truncate">{{ o.order_no }}</div>
-                <div class="text-[11px] text-zinc-400 truncate mt-0.5">{{ o.project || '未填样品型号' }} · {{ o.updated_at.slice(5, 16) }}</div>
+                <div class="font-mono text-xs font-medium text-zinc-900 truncate">{{ o.order_no }}</div>
+                <div class="text-[11px] text-zinc-500 truncate mt-0.5">{{ o.project || '未填样品型号' }} · {{ o.updated_at.slice(5, 16) }}</div>
               </div>
-              <ui-icon name="arrow-right" cls="w-3.5 h-3.5 text-zinc-400 group-hover:text-white cta-arrow"></ui-icon>
+              <ui-icon name="arrow-right" cls="w-3.5 h-3.5 text-zinc-400 group-hover:text-zinc-900 cta-arrow"></ui-icon>
             </button>
           </div>
-          <div v-else class="text-xs text-zinc-400 leading-relaxed">
+          <div v-else class="text-xs text-zinc-500 leading-relaxed">
             暂无归档单号。首次核查输入单号后，后续可在此一键进入复查客户修改后的新版文件。
           </div>
         </div>
 
-        <!-- 格 2：纯白格 - 单号管理 -->
+        <!-- 格 2：单号管理 -->
         <button class="hero-stagger group spot-tile md:col-span-3 text-left rounded-lg bg-white border border-zinc-200/90 hover:border-zinc-300 p-5 flex flex-col justify-between gap-6"
                 style="--i:4" @mousemove="onSpotMove" @click="enterWorkbench('orders')">
           <div class="w-8 h-8 rounded-md bg-zinc-100 text-zinc-800 flex items-center justify-center">
@@ -269,14 +280,14 @@
               <span>单号管理</span>
               <ui-icon name="arrow-right" cls="w-4 h-4 text-zinc-400 group-hover:text-zinc-900 cta-arrow"></ui-icon>
             </div>
-            <p class="text-xs text-zinc-500 mt-1.5 leading-relaxed">按唯一单号统一追踪说明书与标签的初查及整改复查轮次。</p>
+            <p class="text-xs text-zinc-500 mt-1.5 leading-relaxed">按单号追踪说明书与标签的初查及整改复查。</p>
           </div>
         </button>
 
-        <!-- 格 3：暖灰着色格 - 标准库与模型 -->
-        <button class="hero-stagger group spot-tile md:col-span-3 text-left rounded-lg bg-[#ecece8] border border-zinc-200/90 hover:border-zinc-300 p-5 flex flex-col justify-between gap-6"
+        <!-- 格 3：标准库管理 -->
+        <button class="hero-stagger group spot-tile md:col-span-3 text-left rounded-lg bg-white border border-zinc-200/90 hover:border-zinc-300 p-5 flex flex-col justify-between gap-6"
                 style="--i:5" @mousemove="onSpotMove" @click="enterWorkbench('standards')">
-          <div class="w-8 h-8 rounded-md bg-white text-zinc-800 flex items-center justify-center border border-zinc-200/80">
+          <div class="w-8 h-8 rounded-md bg-zinc-100 text-zinc-800 flex items-center justify-center">
             <ui-icon name="book" cls="w-4 h-4"></ui-icon>
           </div>
           <div>
@@ -284,7 +295,7 @@
               <span>标准库管理</span>
               <ui-icon name="arrow-right" cls="w-4 h-4 text-zinc-400 group-hover:text-zinc-900 cta-arrow"></ui-icon>
             </div>
-            <p class="text-xs text-zinc-600 mt-1.5 leading-relaxed num">当前已保存 {{ standards.length }} 份标准条款，支持多标准联合核查。</p>
+            <p class="text-xs text-zinc-500 mt-1.5 leading-relaxed num">已保存 {{ standards.length }} 份标准条款，支持多标准联合核查。</p>
           </div>
         </button>
       </section>
@@ -343,16 +354,20 @@
     <header class="h-[52px] bg-white border-b border-zinc-200/90 flex items-center px-6 gap-3 shrink-0">
       <h1 class="text-[15px] font-semibold tracking-tight text-zinc-900 flex-1 truncate">{{ viewTitle }}</h1>
 
-      <div class="flex items-center gap-2 shrink-0">
+      <!-- 仅在需要触发核查/复查的视图展示模型切换器，避免纯查阅页顶栏喧宾夺主 -->
+      <div v-if="view === 'manual' || view === 'label' || view === 'orders'" class="flex items-center gap-2 shrink-0">
         <span class="text-xs text-zinc-400 whitespace-nowrap">接口</span>
-        <select class="inp !w-28 lg:!w-36 !py-1 text-xs" :value="activeCfg && activeCfg.id" @change="activate(+$event.target.value)">
-          <option v-if="!configs.length" disabled :value="undefined">未配置</option>
-          <option v-for="c in configs" :key="c.id" :value="c.id">{{ c.name }}</option>
-        </select>
+        <div class="sel-wrap w-36 lg:w-44">
+          <select class="inp !h-8 !py-0 !pl-2.5 text-xs" :value="activeCfg && activeCfg.id" @change="activate(+$event.target.value)">
+            <option v-if="!configs.length" disabled :value="undefined">未配置</option>
+            <option v-for="c in configs" :key="c.id" :value="c.id">{{ c.name }}</option>
+          </select>
+          <ui-icon name="chevron-down" cls="sel-caret w-3.5 h-3.5 text-zinc-400"></ui-icon>
+        </div>
 
         <span class="text-xs text-zinc-400 ml-1 whitespace-nowrap">模型</span>
         <div class="relative">
-          <button class="inp !w-44 lg:!w-64 !py-1 text-xs text-left truncate flex justify-between items-center gap-2" @click="openModel">
+          <button class="inp !h-8 !w-44 lg:!w-60 !py-0 !px-2.5 text-xs text-left truncate flex justify-between items-center gap-2" @click="openModel">
             <span class="truncate font-mono" :class="activeCfg && activeCfg.model ? 'text-zinc-800' : 'text-zinc-400'">{{ (activeCfg && activeCfg.model) || '选择模型' }}</span>
             <ui-icon name="chevron-down" cls="w-3.5 h-3.5 text-zinc-400"></ui-icon>
           </button>
@@ -378,10 +393,13 @@
           </transition>
         </div>
 
-        <button class="btn btn-ghost !py-1 !px-2.5 text-xs" :disabled="refreshing" @click="refreshModels()" title="刷新模型列表">
+        <button class="btn btn-ghost !h-8 !py-0 !px-2.5 text-xs" :disabled="refreshing" @click="refreshModels()" title="刷新模型列表">
           <ui-icon name="refresh" :cls="'w-3.5 h-3.5 ' + (refreshing ? 'animate-spin' : '')"></ui-icon>
           <span>{{ refreshing ? '获取中' : '刷新模型' }}</span>
         </button>
+      </div>
+      <div v-else class="flex items-center gap-2 text-xs text-zinc-400 shrink-0">
+        <span class="font-mono text-zinc-500 truncate max-w-[240px]">{{ (activeCfg && activeCfg.model) || '未选择模型' }}</span>
       </div>
     </header>
 
@@ -395,23 +413,18 @@
           <section class="panel flex-1 w-full p-5">
             <div class="flex items-center justify-between mb-3.5">
               <h2 class="text-[13.5px] font-semibold text-zinc-900">待核查{{ CAT[view] }}文件</h2>
-              <div class="flex items-center gap-1.5 text-[11px] text-zinc-400 font-mono">
-                <span class="px-1.5 py-0.5 rounded bg-zinc-100 text-zinc-500">PDF</span>
-                <span class="px-1.5 py-0.5 rounded bg-zinc-100 text-zinc-500">DOCX</span>
-                <span class="px-1.5 py-0.5 rounded bg-zinc-100 text-zinc-500">XLSX</span>
-                <span class="px-1.5 py-0.5 rounded bg-zinc-100 text-zinc-500">PNG / JPG / WEBP</span>
-              </div>
+              <span v-if="cw.files.length" class="text-xs text-zinc-400 num">已选 {{ cw.files.length }} 个文件</span>
             </div>
 
-            <label class="dropzone block border border-dashed rounded-lg py-8 px-4 text-center cursor-pointer"
-                   :class="cw.dragging ? 'dropzone-active border-zinc-900 bg-zinc-100/70' : 'border-zinc-300 bg-zinc-50/50 hover:border-zinc-400 hover:bg-zinc-50'"
+            <label class="dropzone block border border-dashed rounded-lg px-4 text-center cursor-pointer"
+                   :class="[cw.files.length ? 'py-7' : 'py-14', cw.dragging ? 'dropzone-active border-zinc-900 bg-zinc-100/70' : 'border-zinc-300 bg-zinc-50/50 hover:border-zinc-400 hover:bg-zinc-50']"
                    @dragover.prevent="cw.dragging = true" @dragleave.prevent="cw.dragging = false" @drop.prevent="onDrop">
               <input type="file" multiple class="hidden" accept=".pdf,.docx,.xlsx,.png,.jpg,.jpeg,.webp" @change="onPick">
               <div class="dropzone-icon w-9 h-9 rounded-full bg-white border border-zinc-200 mx-auto mb-2.5 flex items-center justify-center text-zinc-600">
                 <ui-icon name="upload" cls="w-4 h-4"></ui-icon>
               </div>
               <div class="text-[13px] font-medium text-zinc-700">{{ cw.uploading ? '正在读取文件…' : '拖拽文件至此，或点击选择' }}</div>
-              <div class="text-xs text-zinc-400 mt-1">支持同时上传多个文件；PDF 上传后可按页码范围筛选</div>
+              <div class="text-xs text-zinc-400 mt-1.5">支持 PDF、DOCX、XLSX 及 PNG / JPG / WEBP，可同时上传多个文件；PDF 支持按页码范围筛选</div>
             </label>
 
             <transition-group v-if="cw.files.length" name="row" tag="div" class="mt-4 border border-zinc-200 rounded-md divide-y divide-zinc-100">
@@ -459,9 +472,12 @@
                 <div v-if="!stdOptions.length" class="text-xs text-zinc-400 border border-dashed border-zinc-200 rounded-md p-2.5 text-center">暂无标准，请先录入</div>
                 <div v-for="(sid, idx) in cw.standard_ids" :key="idx" class="flex items-center gap-1.5">
                   <span v-if="cw.standard_ids.length > 1" class="text-xs text-zinc-400 num w-4 text-center">{{ idx + 1 }}</span>
-                  <select class="inp" v-model="cw.standard_ids[idx]">
-                    <option v-for="s in stdOptions" :key="s.id" :value="s.id">{{ s.code }}</option>
-                  </select>
+                  <div class="sel-wrap flex-1 min-w-0">
+                    <select class="inp" v-model="cw.standard_ids[idx]">
+                      <option v-for="s in stdOptions" :key="s.id" :value="s.id">{{ s.code }}</option>
+                    </select>
+                    <ui-icon name="chevron-down" cls="sel-caret w-3.5 h-3.5 text-zinc-400"></ui-icon>
+                  </div>
                   <button v-if="cw.standard_ids.length > 1" class="btn btn-ghost !p-1.5 text-zinc-400 hover:text-red-600" title="移除" @click="removeStandardRow(idx)">
                     <ui-icon name="x" cls="w-3.5 h-3.5"></ui-icon>
                   </button>
@@ -481,14 +497,17 @@
               </div>
               <p class="text-[11px] mt-1.5 text-zinc-500 leading-relaxed num">
                 <template v-if="cw.mode === 'vision'">
-                  将发送 <b class="text-zinc-900">{{ imageCount(cw) }}</b> 张图像（150 DPI · 长边 ≤ 1600px）。
-                  <span v-if="imageCount(cw) > 60" class="text-amber-700">页数较多，建议按页码范围分段核查。</span>
+                  <template v-if="cw.files.length">
+                    将发送 <b class="text-zinc-900">{{ imageCount(cw) }}</b> 张图像（150 DPI · 长边 ≤ 1600px）。
+                    <span v-if="imageCount(cw) > 60" class="text-amber-700">页数较多，建议按页码范围分段核查。</span>
+                  </template>
+                  <template v-else>上传文件后自动统计图像页数（150 DPI · 长边 ≤ 1600px）。</template>
                 </template>
                 <template v-else>仅提取文档文字，适用于不支持图像的模型；扫描页无法读取。</template>
               </p>
             </div>
 
-            <label class="flex items-center justify-between gap-3 py-2.5 px-3 rounded-md border border-zinc-200 hover:bg-zinc-50/70 cursor-pointer select-none">
+            <label class="flex items-center justify-between gap-3 pt-3.5 border-t border-zinc-100 cursor-pointer select-none">
               <div class="min-w-0">
                 <div class="text-xs font-medium text-zinc-800">拼写与语法检查</div>
                 <div class="text-[11px] text-zinc-400 mt-0.5">单独列出拼写与语法错误，不影响合规判定</div>
@@ -501,10 +520,6 @@
               <span v-if="cw.loading" class="w-3.5 h-3.5 border-[1.5px] border-white/30 border-t-white rounded-full animate-spin"></span>
               <span>{{ cw.loading ? '核查中…' : '开始合规核查' }}</span>
             </button>
-
-            <div class="text-[11px] text-zinc-400 font-mono truncate">
-              {{ activeCfg ? activeCfg.name : '未配置接口' }} / {{ (activeCfg && activeCfg.model) || '未选模型' }}
-            </div>
           </section>
         </div>
 
@@ -642,9 +657,12 @@
                 <h3 class="text-[13.5px] font-semibold text-zinc-900">整改复查：上传新版{{ CAT[orderTab] }}比对异同</h3>
                 <div class="flex items-center gap-2 text-xs">
                   <span class="text-zinc-500">对比基准</span>
-                  <select class="inp !w-auto !py-1 text-xs num" v-model="rc.parent_id">
-                    <option v-for="r in orderRounds" :key="r.id" :value="r.id">第 {{ r.round || 1 }} 轮 · {{ r.standard_name }} · {{ r.created_at }}</option>
-                  </select>
+                  <div class="sel-wrap">
+                    <select class="inp !h-8 !w-auto !py-0 !pl-2.5 text-xs num" v-model="rc.parent_id">
+                      <option v-for="r in orderRounds" :key="r.id" :value="r.id">第 {{ r.round || 1 }} 轮 · {{ r.standard_name }} · {{ r.created_at }}</option>
+                    </select>
+                    <ui-icon name="chevron-down" cls="sel-caret w-3.5 h-3.5 text-zinc-400"></ui-icon>
+                  </div>
                 </div>
               </div>
 
@@ -716,8 +734,8 @@
               <div v-if="rc.error" class="rounded-md bg-red-50 border border-red-200 p-3 text-xs text-red-700 whitespace-pre-wrap">{{ rc.error }}</div>
             </section>
 
-            <!-- 轮次切换条 -->
-            <div class="flex flex-wrap items-center gap-2">
+            <!-- 轮次切换条（收紧间距释放首屏高度） -->
+            <div class="flex flex-wrap items-center gap-2 -mb-2">
               <span class="text-xs font-medium text-zinc-500">核查轮次</span>
               <button v-for="r in orderRounds" :key="r.id" @click="activeRoundId = r.id"
                       class="btn !py-1 !px-3 text-xs num" :class="activeRound && activeRound.id === r.id ? 'btn-primary' : 'btn-ghost'">
@@ -883,9 +901,11 @@
           </div>
         </template>
         <template v-else>
-          <button class="btn btn-ghost text-xs" @click="histDetail = null">
-            <ui-icon name="arrow-left" cls="w-3.5 h-3.5"></ui-icon><span>返回历史列表</span>
-          </button>
+          <div class="-mb-1">
+            <button class="btn btn-ghost !py-1 !px-2.5 text-xs" @click="histDetail = null">
+              <ui-icon name="arrow-left" cls="w-3.5 h-3.5"></ui-icon><span>返回历史列表</span>
+            </button>
+          </div>
           <result-view :rec="histDetail" @notify="toast" @updated="histDetail = $event" @open-order="openOrder"></result-view>
         </template>
       </div>
@@ -907,7 +927,11 @@
         <div class="grid grid-cols-3 gap-3">
           <div class="col-span-2"><label class="text-xs font-medium text-zinc-700">标准名称 / 编号 *</label><input class="inp mt-1" v-model="stdForm.code" placeholder="如 ISO 20957-1:2013"></div>
           <div><label class="text-xs font-medium text-zinc-700">适用类型 *</label>
-            <select class="inp mt-1" v-model="stdForm.category"><option value="manual">说明书</option><option value="label">标签</option></select></div>
+            <div class="sel-wrap w-full mt-1">
+              <select class="inp" v-model="stdForm.category"><option value="manual">说明书</option><option value="label">标签</option></select>
+              <ui-icon name="chevron-down" cls="sel-caret w-3.5 h-3.5 text-zinc-400"></ui-icon>
+            </div>
+          </div>
         </div>
         <div><label class="text-xs font-medium text-zinc-700">标准条款原文 *（直接粘贴原版条款，AI 以此为唯一核查依据）</label>
           <textarea class="inp mt-1 font-mono text-xs leading-relaxed" rows="16" v-model="stdForm.content" placeholder="粘贴标准条款原文…"></textarea></div>
@@ -997,100 +1021,128 @@
         </button>
       </div>
 
-      <div v-if="s.overall_comment" class="border-l-2 border-zinc-900 bg-zinc-50/80 px-3.5 py-2.5 text-[13px] text-zinc-700 leading-relaxed">
+      <!-- 评述条：复查时合并展示对比总结，避免双条复读 -->
+      <div v-if="recheck && recheck.overall_diff" class="border-l-2 border-zinc-900 bg-zinc-50/80 px-3.5 py-2.5 text-[13px] text-zinc-700 leading-relaxed space-y-1">
+        <div><span class="font-semibold text-zinc-900">复查总结：</span>{{ recheck.overall_diff }}</div>
+        <div v-if="s.overall_comment && s.overall_comment !== recheck.overall_diff" class="text-xs text-zinc-500">
+          <span>全量评述：</span>{{ s.overall_comment }}
+        </div>
+      </div>
+      <div v-else-if="s.overall_comment" class="border-l-2 border-zinc-900 bg-zinc-50/80 px-3.5 py-2.5 text-[13px] text-zinc-700 leading-relaxed">
         <span class="font-semibold text-zinc-900">总体评述：</span>{{ s.overall_comment }}
       </div>
 
-      <!-- 整改复查异同对比区 -->
-      <div v-if="recheck" class="rounded-lg border border-zinc-200 bg-zinc-50/50 p-4 space-y-3">
+      <!-- 整改复查异同对比区（去外层套娃框，以分隔线自然分层） -->
+      <div v-if="recheck" class="pt-4 border-t border-zinc-200/80 space-y-3">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <h3 class="text-[13.5px] font-semibold text-zinc-900">整改复查异同对比</h3>
           <div class="flex gap-1.5 num">
-            <span class="badge bg-emerald-50 text-emerald-800 border-emerald-200"><span class="w-1.5 h-1.5 rounded-full bg-emerald-600"></span>已整改 {{ rectCounts.fixed }}</span>
-            <span class="badge bg-amber-50 text-amber-800 border-amber-200"><span class="w-1.5 h-1.5 rounded-full bg-amber-500"></span>部分整改 {{ rectCounts.partial }}</span>
-            <span class="badge bg-red-50 text-red-700 border-red-200"><span class="w-1.5 h-1.5 rounded-full bg-red-600"></span>未整改 {{ rectCounts.notFixed }}</span>
+            <span class="badge" :class="rectCounts.fixed ? 'bg-emerald-50 text-emerald-800 border-emerald-200' : 'bg-zinc-100 text-zinc-400 border-zinc-200'">
+              <span class="w-1.5 h-1.5 rounded-full" :class="rectCounts.fixed ? 'bg-emerald-600' : 'bg-zinc-300'"></span>已整改 {{ rectCounts.fixed }}
+            </span>
+            <span class="badge" :class="rectCounts.partial ? 'bg-amber-50 text-amber-800 border-amber-200' : 'bg-zinc-100 text-zinc-400 border-zinc-200'">
+              <span class="w-1.5 h-1.5 rounded-full" :class="rectCounts.partial ? 'bg-amber-500' : 'bg-zinc-300'"></span>部分整改 {{ rectCounts.partial }}
+            </span>
+            <span class="badge" :class="rectCounts.notFixed ? 'bg-red-50 text-red-700 border-red-200' : 'bg-zinc-100 text-zinc-400 border-zinc-200'">
+              <span class="w-1.5 h-1.5 rounded-full" :class="rectCounts.notFixed ? 'bg-red-600' : 'bg-zinc-300'"></span>未整改 {{ rectCounts.notFixed }}
+            </span>
           </div>
         </div>
-        <div v-if="recheck.overall_diff" class="rounded-md bg-white border border-zinc-200 px-3.5 py-2.5 text-[13px] text-zinc-700 leading-relaxed">
-          <span class="font-medium text-zinc-900">对比总结：</span>{{ recheck.overall_diff }}
-        </div>
-        <div v-if="recheck.rectifications && recheck.rectifications.length" class="overflow-auto border border-zinc-200 rounded-md bg-white">
-          <table class="w-full text-[13px]">
+        <div v-if="recheck.rectifications && recheck.rectifications.length" class="overflow-auto border border-zinc-200 rounded-lg bg-white">
+          <table class="w-full text-[13px] min-w-[960px]">
             <thead class="bg-zinc-50 border-b border-zinc-200 text-xs text-zinc-500 font-medium"><tr>
-              <th class="py-2 px-2.5 w-10 text-center">#</th>
-              <th class="py-2 px-2.5 text-left w-24">条款</th>
-              <th class="py-2 px-2.5 text-left w-20">上轮</th>
-              <th class="py-2 px-2.5 text-left w-52">上轮指出的缺失点</th>
-              <th class="py-2 px-2.5 text-left w-32">整改结果</th>
-              <th class="py-2 px-2.5 text-left w-56">新版定位与摘录</th>
-              <th class="py-2 px-2.5 text-left">异同与核查说明</th>
+              <th class="py-2.5 px-2.5 w-9 text-center">#</th>
+              <th class="py-2.5 px-2.5 text-left w-24">条款</th>
+              <th class="py-2.5 px-2.5 text-left w-24">上轮判定</th>
+              <th class="py-2.5 px-2.5 text-left w-52">上轮指出的缺失点</th>
+              <th class="py-2.5 px-2.5 text-left w-32">整改结果</th>
+              <th class="py-2.5 px-2.5 text-left w-60">新版定位与摘录</th>
+              <th class="py-2.5 px-2.5 text-left min-w-[200px]">异同与核查说明</th>
             </tr></thead>
             <tbody class="divide-y divide-zinc-100">
               <tr v-for="(r, i) in recheck.rectifications" :key="i" class="align-top" :class="RECTIFY_STATUS[r.rectify_status].row">
                 <td class="py-2.5 px-2.5 text-center text-xs text-zinc-400 num">{{ i + 1 }}</td>
                 <td class="py-2.5 px-2.5 font-mono text-xs font-medium text-zinc-900 wrap">{{ r.clause }}</td>
-                <td class="py-2.5 px-2.5 text-xs font-mono text-zinc-500">{{ r.prev_status }}</td>
-                <td class="py-2.5 px-2.5 wrap text-xs text-zinc-600">{{ r.prev_gap }}</td>
+                <td class="py-2.5 px-2.5">
+                  <span class="badge" :class="(STATUS[r.prev_status] || STATUS.NA).cls">
+                    <span class="w-1.5 h-1.5 rounded-full" :class="(STATUS[r.prev_status] || STATUS.NA).dot"></span>
+                    {{ (STATUS[r.prev_status] && STATUS[r.prev_status].mlabel) || r.prev_status }}
+                  </span>
+                </td>
+                <td class="py-2.5 px-2.5 wrap text-xs text-zinc-600 leading-relaxed">{{ r.prev_gap }}</td>
                 <td class="py-2.5 px-2.5">
                   <span class="badge" :class="RECTIFY_STATUS[r.rectify_status].cls">
                     <span class="w-1.5 h-1.5 rounded-full" :class="RECTIFY_STATUS[r.rectify_status].dot"></span>
                     {{ RECTIFY_STATUS[r.rectify_status].label }}
                   </span>
                 </td>
-                <td class="py-2.5 px-2.5 wrap text-xs"><div class="font-medium text-zinc-800">{{ r.new_location }}</div><div v-if="r.new_quote" class="text-zinc-500 font-mono mt-0.5">{{ r.new_quote }}</div></td>
+                <td class="py-2.5 px-2.5 wrap text-xs leading-relaxed"><div class="font-medium text-zinc-800">{{ r.new_location }}</div><div v-if="r.new_quote" class="text-zinc-500 font-mono mt-0.5">{{ r.new_quote }}</div></td>
                 <td class="py-2.5 px-2.5 wrap text-xs leading-relaxed" :class="r.rectify_status === 'NOT_FIXED' ? 'text-red-700 font-medium' : 'text-zinc-700'">{{ r.diff_analysis }}</td>
               </tr>
             </tbody>
           </table>
         </div>
-        <div v-if="recheck.other_changes && recheck.other_changes.length" class="rounded-md bg-amber-50/70 border border-amber-200 px-3.5 py-2.5 text-xs space-y-1 text-amber-950">
-          <div class="font-semibold">其他内容变动 / 回归提醒</div>
-          <div v-for="(c, i) in recheck.other_changes" :key="i">• <span class="font-medium">[{{ c.location || '未标注位置' }}]</span> {{ c.description }}</div>
+        <div v-if="recheck.other_changes && recheck.other_changes.length" class="border-l-2 border-amber-500 bg-zinc-50/80 px-3.5 py-2.5 text-xs space-y-1 text-zinc-700 leading-relaxed">
+          <div class="font-semibold text-zinc-900">其他内容变动 / 回归提醒</div>
+          <div v-for="(c, i) in recheck.other_changes" :key="i">• <span class="font-medium text-zinc-900">[{{ c.location || '未标注位置' }}]</span> {{ c.description }}</div>
         </div>
       </div>
 
-      <!-- 筛选条 -->
+      <!-- 精简快捷筛选栏（5 段单态已由顶部 KPI 承担，此处仅保留增量「仅看异常项」与重置） -->
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="seg-wrap">
-          <button v-for="f in filters" :key="f.k" class="seg-btn" :class="filter === f.k ? 'seg-btn-on' : 'seg-btn-off'" @click="filter = f.k">{{ f.label }}</button>
+        <div class="flex items-center gap-2">
+          <button
+            class="btn !py-1 !px-2.5 text-xs num"
+            :class="filter === 'ISSUE' ? 'btn-primary' : 'btn-ghost'"
+            @click="filter = filter === 'ISSUE' ? 'ALL' : 'ISSUE'"
+          >
+            <span>仅看异常项（不符合与不完整）</span>
+            <span class="opacity-70">{{ issues.length }}</span>
+          </button>
+          <button v-if="filter !== 'ALL'" class="text-xs text-zinc-500 hover:text-zinc-900 underline underline-offset-2" @click="filter = 'ALL'">
+            显示全部
+          </button>
         </div>
         <span class="text-xs text-zinc-400 num">显示 {{ shown.length }} / {{ items.length }} 项</span>
       </div>
 
-      <!-- 全量核查表 -->
-      <div class="overflow-auto border border-zinc-200 rounded-lg">
-        <table class="w-full text-[13px]">
+      <!-- 全量核查表（精确分配 9 列宽总计 ≤1085px，1440px 下零横向滚动且人工判定完整可见） -->
+      <div class="overflow-x-auto border border-zinc-200 rounded-lg">
+        <table class="w-full text-[13px] min-w-[1040px]">
           <thead class="bg-zinc-50 border-b border-zinc-200 text-xs text-zinc-500 font-medium sticky top-0 z-10"><tr>
-            <th class="py-2.5 px-2.5 w-10 text-center">#</th>
-            <th class="py-2.5 px-2.5 text-left w-24">条款</th>
-            <th class="py-2.5 px-2.5 text-left w-44">要求简述</th>
-            <th class="py-2.5 px-2.5 text-left w-64">标准原文</th>
-            <th class="py-2.5 px-2.5 text-left w-24">AI 判定</th>
-            <th class="py-2.5 px-2.5 text-left w-32">定位</th>
-            <th class="py-2.5 px-2.5 text-left">文件原文摘录</th>
-            <th class="py-2.5 px-2.5 text-left">差异 / 缺失说明</th>
-            <th class="py-2.5 px-2.5 text-left w-28">人工判定</th>
+            <th class="py-2.5 px-1.5 w-8 text-center">#</th>
+            <th class="py-2.5 px-2 text-left w-[72px]">条款</th>
+            <th class="py-2.5 px-2 text-left w-[132px]">要求简述</th>
+            <th class="py-2.5 px-2 text-left w-[196px]">标准原文</th>
+            <th class="py-2.5 px-2 text-left w-[84px]">AI 判定</th>
+            <th class="py-2.5 px-2 text-left w-[84px]">定位</th>
+            <th class="py-2.5 px-2 text-left min-w-[180px]">文件原文摘录</th>
+            <th class="py-2.5 px-2 text-left min-w-[180px]">差异说明</th>
+            <th class="py-2.5 px-2 text-left w-[100px]">人工判定</th>
           </tr></thead>
           <tbody class="divide-y divide-zinc-100">
             <tr v-for="(x, i) in shown" :key="x._idx" class="align-top transition-colors" :class="STATUS[x._st].row">
-              <td class="py-2.5 px-2.5 text-center text-xs text-zinc-400 num">{{ i + 1 }}</td>
-              <td class="py-2.5 px-2.5 font-mono text-xs font-medium text-zinc-900 wrap">{{ x.clause }}</td>
-              <td class="py-2.5 px-2.5 wrap text-zinc-800 leading-relaxed">{{ x.requirement_cn }}</td>
-              <td class="py-2.5 px-2.5 wrap text-xs font-mono text-zinc-600 leading-relaxed">{{ x.standard_text }}</td>
-              <td class="py-2.5 px-2.5">
+              <td class="py-2.5 px-1.5 text-center text-xs text-zinc-400 num">{{ i + 1 }}</td>
+              <td class="py-2.5 px-2 font-mono text-xs font-medium text-zinc-900 wrap">{{ x.clause }}</td>
+              <td class="py-2.5 px-2 wrap text-zinc-800 leading-relaxed">{{ x.requirement_cn }}</td>
+              <td class="py-2.5 px-2 wrap text-xs font-mono text-zinc-600 leading-relaxed">{{ x.standard_text }}</td>
+              <td class="py-2.5 px-2">
                 <span class="badge" :class="STATUS[x.status].cls">
                   <span class="w-1.5 h-1.5 rounded-full" :class="STATUS[x.status].dot"></span>
                   {{ STATUS[x.status].label }}
                 </span>
               </td>
-              <td class="py-2.5 px-2.5 wrap text-xs text-zinc-600">{{ x.location }}</td>
-              <td class="py-2.5 px-2.5 wrap text-xs text-zinc-500 font-mono leading-relaxed">{{ x.manual_quote }}</td>
-              <td class="py-2.5 px-2.5 wrap leading-relaxed" :class="x._st === 'FAIL' ? 'text-red-700 font-medium' : 'text-zinc-700'">{{ x.gap_analysis }}</td>
-              <td class="py-2.5 px-2.5">
-                <select class="inp !py-1 !px-2 text-xs font-medium" :class="STATUS[x._st].cls"
-                        :value="x._st" @change="onManualChange(x._idx, $event.target.value)">
-                  <option v-for="o in MANUAL_OPTS" :key="o.k" :value="o.k">{{ o.label }}</option>
-                </select>
+              <td class="py-2.5 px-2 wrap text-xs text-zinc-600 leading-relaxed">{{ x.location }}</td>
+              <td class="py-2.5 px-2 wrap text-xs text-zinc-500 font-mono leading-relaxed">{{ x.manual_quote }}</td>
+              <td class="py-2.5 px-2 wrap leading-relaxed" :class="x._st === 'FAIL' ? 'text-red-700 font-medium' : 'text-zinc-700'">{{ x.gap_analysis }}</td>
+              <td class="py-2.5 px-2">
+                <div class="sel-wrap w-full">
+                  <select class="inp-status" :class="STATUS[x._st].cls"
+                          :value="x._st" @change="onManualChange(x._idx, $event.target.value)">
+                    <option v-for="o in MANUAL_OPTS" :key="o.k" :value="o.k">{{ o.label }}</option>
+                  </select>
+                  <ui-icon name="chevron-down" cls="sel-caret w-3.5 h-3.5 opacity-60"></ui-icon>
+                </div>
                 <div v-if="x._st !== x.status" class="text-[11px] text-blue-700 mt-1">已人工调整</div>
               </td>
             </tr>
@@ -1143,9 +1195,9 @@
                 </span>
                 <span class="text-zinc-600">{{ x.requirement_cn }}</span>
               </div>
-              <div class="text-[13px] mt-1.5 text-zinc-800 leading-relaxed">
+              <div class="text-[13px] mt-1.5 leading-relaxed">
                 <span class="text-zinc-500">缺失点：</span>
-                <span :class="x._st === 'FAIL' ? 'bg-yellow-100 px-1 rounded' : ''">{{ x.gap_analysis }}</span>
+                <span :class="x._st === 'FAIL' ? 'text-red-700 font-medium' : 'text-zinc-800'">{{ x.gap_analysis }}</span>
               </div>
               <div v-if="x.standard_text" class="text-xs mt-1.5 font-mono text-zinc-500 whitespace-pre-wrap leading-relaxed">{{ x.standard_text }}</div>
             </div>
@@ -1155,8 +1207,8 @@
         <div v-if="langIssues !== null" class="space-y-2.5 pt-2 border-t border-zinc-100 reveal-in" style="--i:1">
           <h3 class="text-[13.5px] font-semibold text-zinc-900 num">拼写与语法检查（{{ langIssues.length }} 处）</h3>
           <div v-if="!langIssues.length" class="text-xs text-emerald-700">未发现明显拼写或语法错误。</div>
-          <div v-else class="overflow-auto border border-zinc-200 rounded-md">
-            <table class="w-full text-[13px]">
+          <div v-else class="overflow-auto border border-zinc-200 rounded-lg">
+            <table class="w-full text-[13px] min-w-[780px]">
               <thead class="bg-zinc-50 border-b border-zinc-200 text-xs text-zinc-500 font-medium"><tr>
                 <th class="py-2 px-2.5 w-10 text-center">#</th>
                 <th class="py-2 px-2.5 text-left w-36">位置</th>
@@ -1167,12 +1219,12 @@
               </tr></thead>
               <tbody class="divide-y divide-zinc-100">
                 <tr v-for="(x, i) in langIssues" :key="i" class="align-top">
-                  <td class="py-2 px-2.5 text-center text-xs text-zinc-400 num">{{ i + 1 }}</td>
-                  <td class="py-2 px-2.5 wrap text-xs text-zinc-600">{{ x.location }}</td>
-                  <td class="py-2 px-2.5"><span class="badge bg-amber-50 text-amber-800 border-amber-200">{{ x.type || '语言问题' }}</span></td>
-                  <td class="py-2 px-2.5 wrap text-xs text-red-700 bg-red-50/40 font-mono">{{ x.original }}</td>
-                  <td class="py-2 px-2.5 wrap text-xs text-emerald-800 bg-emerald-50/40 font-mono">{{ x.suggestion }}</td>
-                  <td class="py-2 px-2.5 wrap text-xs text-zinc-600">{{ x.reason }}</td>
+                  <td class="py-2.5 px-2.5 text-center text-xs text-zinc-400 num">{{ i + 1 }}</td>
+                  <td class="py-2.5 px-2.5 wrap text-xs text-zinc-600">{{ x.location }}</td>
+                  <td class="py-2.5 px-2.5"><span class="badge bg-zinc-100 text-zinc-700 border-zinc-200">{{ x.type || '语言问题' }}</span></td>
+                  <td class="py-2.5 px-2.5 wrap text-xs font-mono"><span class="inline-block px-1.5 py-0.5 rounded bg-red-50 text-red-700">{{ x.original }}</span></td>
+                  <td class="py-2.5 px-2.5 wrap text-xs font-mono"><span class="inline-block px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800">{{ x.suggestion }}</span></td>
+                  <td class="py-2.5 px-2.5 wrap text-xs text-zinc-600 leading-relaxed">{{ x.reason }}</td>
                 </tr>
               </tbody>
             </table>
@@ -1189,7 +1241,9 @@
               <ui-icon name="copy" cls="w-3.5 h-3.5"></ui-icon><span>复制带高亮内容</span>
             </button>
           </div>
-          <div ref="stdBox" class="rounded-md border border-zinc-200 bg-zinc-50/70 p-4 text-xs font-mono leading-relaxed whitespace-pre-wrap select-text text-zinc-800" v-html="stdHtml"></div>
+          <div class="rounded-lg border border-zinc-200 bg-zinc-50/70 p-5">
+            <div ref="stdBox" class="max-w-[84ch] text-xs font-mono leading-[1.7] whitespace-pre-wrap select-text text-zinc-800" v-html="stdHtml"></div>
+          </div>
         </div>
       </template>
     </template>

@@ -131,8 +131,8 @@ function buildHighlightedStdHtml(fullText, issues) {
     let j = i + 1;
     while (j < text.length && marks[j] === m) j++;
     const seg = escHtml(text.slice(i, j));
-    if (m === 'FAIL') html += `<mark style="background:#fef08a;color:#b91c1c;font-weight:600">${seg}</mark>`;
-    else if (m === 'PARTIAL') html += `<mark style="background:#fef08a;color:#a16207;font-weight:600">${seg}</mark>`;
+    if (m === 'FAIL') html += `<mark style="background:#fef08a;color:#991b1b;font-weight:600">${seg}</mark>`;
+    else if (m === 'PARTIAL') html += `<mark style="background:#fef08a;color:#713f12;font-weight:600">${seg}</mark>`;
     else html += seg;
     i = j;
   }
@@ -230,10 +230,10 @@ const ResultView = {
       : '<pre>' + (props.rec?.raw || '').replace(/</g, '&lt;') + '</pre>');
     const cards = computed(() => [
       { k: 'ALL', label: '总条款', v: s.value.total, numCls: 'text-zinc-900', bar: 'bg-zinc-900' },
-      { k: 'PASS', label: '符合', v: s.value.pass, numCls: 'text-emerald-700', bar: 'bg-emerald-600' },
-      { k: 'PARTIAL', label: '不完整', v: s.value.partial, numCls: 'text-amber-700', bar: 'bg-amber-500' },
-      { k: 'FAIL', label: '不符合', v: s.value.fail, numCls: 'text-red-700', bar: 'bg-red-600' },
-      { k: 'NA', label: '不适用', v: s.value.na, numCls: 'text-zinc-500', bar: 'bg-zinc-400' },
+      { k: 'PASS', label: '符合', v: s.value.pass, numCls: s.value.pass ? 'text-emerald-700' : 'text-zinc-400', bar: 'bg-emerald-600' },
+      { k: 'PARTIAL', label: '不完整', v: s.value.partial, numCls: s.value.partial ? 'text-amber-700' : 'text-zinc-400', bar: 'bg-amber-500' },
+      { k: 'FAIL', label: '不符合', v: s.value.fail, numCls: s.value.fail ? 'text-red-700' : 'text-zinc-400', bar: 'bg-red-600' },
+      { k: 'NA', label: '不适用', v: s.value.na, numCls: s.value.na ? 'text-zinc-600' : 'text-zinc-400', bar: 'bg-zinc-400' },
     ]);
     const filters = [
       { k: 'ALL', label: '全部' }, { k: 'ISSUE', label: '不符合与不完整' }, { k: 'FAIL', label: '不符合' },
