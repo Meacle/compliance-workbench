@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import batch_checker, db, llm, parsers, prompts, report, updater
+from . import __version__, batch_checker, db, llm, parsers, prompts, report, updater
 
 STATIC_DIR = db.BASE_DIR / "static"
 CATS = {"manual": "说明书", "label": "标签"}
@@ -41,7 +41,7 @@ async def lifespan(_app):
     yield
 
 
-app = FastAPI(title="轻工产品说明书与标签标准合规检查工作台", lifespan=lifespan)
+app = FastAPI(title="轻工产品说明书与标签标准合规检查工作台", version=__version__, lifespan=lifespan)
 
 
 @app.exception_handler(Exception)
@@ -605,6 +605,37 @@ def delete_order(order_no: str):
     db.execute("DELETE FROM history WHERE order_no=? COLLATE NOCASE", (o["order_no"],))
     db.execute("DELETE FROM orders WHERE id=?", (o["id"],))
     return {"ok": True}
+
+
+@app.get("/api/orders/{order_no}/export")
+def export_order(order_no: str, manual_id: int | None = None, label_id: int | None = None):
+    o = db.one("SELECT * FROM orders WHERE order_no=? COLLATE NOCASE", (order_no.strip(),))
+    if not o:
+        raise HTTPException(404, "单号不存在")
+    recs = db.query(
+        "SELECT * FROM history WHERE order_no=? COLLATE NOCASE ORDER BY round DESC, id DESC", (o["order_no"],))
+    manuals = [_hist_out(r) for r in recs if r["category"] == "manual"]
+    labels = [_hist_out(r) for r in recs if r["category"] == "label"]
+
+    def _pick(pool, req_id, label_name):
+        if req_id == 0:
+            return None
+        if req_id is not None:
+            hit = next((r for r in pool if r["id"] == req_id), None)
+            if not hit:
+                raise HTTPException(404, f"该单号下未找到指定的{label_name}核查记录")
+            return hit
+        return pool[0] if pool else None
+
+    manual_rec = _pick(manuals, manual_id, "说明书")
+    label_rec = _pick(labels, label_id, "标签")
+    if not manual_rec and not label_rec:
+        raise HTTPException(400, "该单号暂无可导出的核查记录")
+
+    data = report.build_order_report(o, manual_rec, label_rec)
+    fname = quote(report.order_report_filename(o, manual_rec, label_rec))
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    headers={"Content-Disposition": f"attachment; filename=order_report.docx; filename*=UTF-8''{fname}"})
 
 
 # ---------------- 历史记录 ----------------
