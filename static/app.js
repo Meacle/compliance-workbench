@@ -1,11 +1,11 @@
-const { createApp, reactive, ref, computed, watch, onMounted, h } = Vue;
+const { createApp, reactive, ref, computed, watch, onMounted, nextTick, h } = Vue;
 
 const ICONS = {
   'file-text': '<path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/>',
   'tag': '<path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z"/><circle cx="7.5" cy="7.5" r=".5" fill="currentColor"/>',
   'clipboard': '<rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="M9 12h6"/><path d="M9 16h4"/>',
   'book': '<path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/>',
-  'sliders': '<line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="9" cy="6" r="2" fill="#fff"/><circle cx="15" cy="12" r="2" fill="#fff"/><circle cx="10" cy="18" r="2" fill="#fff"/>',
+  'sliders': '<line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="9" cy="6" r="2" fill="currentColor"/><circle cx="15" cy="12" r="2" fill="currentColor"/><circle cx="10" cy="18" r="2" fill="currentColor"/>',
   'settings': '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
   'clock': '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
   'upload': '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>',
@@ -21,8 +21,23 @@ const ICONS = {
   'image': '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/>',
   'table': '<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/>',
   'chevron-down': '<polyline points="6 9 12 15 18 9"/>',
+  'chevron-left': '<polyline points="15 18 9 12 15 6"/>',
+  'chevron-right': '<polyline points="9 18 15 12 9 6"/>',
   'rotate-ccw': '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>',
   'activity': '<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>',
+  'square': '<rect x="5" y="5" width="14" height="14" rx="2"/>',
+  'message-square': '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  'mail': '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>',
+  'eye': '<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>',
+  'zoom-in': '<circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/>',
+  'zoom-out': '<circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="8" y1="11" x2="14" y2="11"/>',
+  'sun': '<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>',
+  'moon': '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
+  'send': '<line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/>',
+  'alert-triangle': '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>',
+  'download-cloud': '<path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"/><path d="M12 12v9"/><path d="m8 17 4 4 4-4"/>',
+  'trash': '<polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
+  'cpu': '<rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/>',
 };
 
 const UiIcon = {
@@ -33,7 +48,7 @@ const UiIcon = {
       viewBox: '0 0 24 24',
       fill: 'none',
       stroke: 'currentColor',
-      'stroke-width': 1.75,
+      'stroke-width': 1.65,
       'stroke-linecap': 'round',
       'stroke-linejoin': 'round',
       innerHTML: ICONS[this.name] || '',
@@ -42,10 +57,10 @@ const UiIcon = {
 };
 
 const STATUS = {
-  PASS: { label: '已包含', mlabel: '符合', cls: 'bg-emerald-50 text-emerald-800 border-emerald-200', dot: 'bg-emerald-600', row: '' },
-  PARTIAL: { label: '部分包含', mlabel: '不完整', cls: 'bg-amber-50 text-amber-800 border-amber-200', dot: 'bg-amber-500', row: 'bg-amber-50/40' },
-  FAIL: { label: '未包含', mlabel: '不符合', cls: 'bg-red-50 text-red-700 border-red-200', dot: 'bg-red-600', row: 'bg-red-50/50' },
-  NA: { label: '待确认', mlabel: '不适用', cls: 'bg-zinc-100 text-zinc-600 border-zinc-200', dot: 'bg-zinc-400', row: '' },
+  PASS: { label: '已包含', mlabel: '符合', cls: 'bg-emerald-50 text-emerald-800 border-emerald-200 dark-badge-pass', dot: 'bg-emerald-600', row: '' },
+  PARTIAL: { label: '部分包含', mlabel: '不完整', cls: 'bg-amber-50 text-amber-800 border-amber-200 dark-badge-partial', dot: 'bg-amber-500', row: 'row-partial' },
+  FAIL: { label: '未包含', mlabel: '不符合', cls: 'bg-red-50 text-red-700 border-red-200 dark-badge-fail', dot: 'bg-red-600', row: 'row-fail' },
+  NA: { label: '待确认', mlabel: '不适用', cls: 'bg-zinc-100 text-zinc-600 border-zinc-200 dark-badge-na', dot: 'bg-zinc-400', row: '' },
 };
 const MANUAL_OPTS = [
   { k: 'PASS', label: '符合' },
@@ -54,9 +69,9 @@ const MANUAL_OPTS = [
   { k: 'NA', label: '不适用' },
 ];
 const RECTIFY_STATUS = {
-  FIXED: { label: '已按要求整改', cls: 'bg-emerald-50 text-emerald-800 border-emerald-200', dot: 'bg-emerald-600', row: '' },
-  PARTIALLY_FIXED: { label: '部分整改', cls: 'bg-amber-50 text-amber-800 border-amber-200', dot: 'bg-amber-500', row: 'bg-amber-50/40' },
-  NOT_FIXED: { label: '未整改', cls: 'bg-red-50 text-red-700 border-red-200', dot: 'bg-red-600', row: 'bg-red-50/50' },
+  FIXED: { label: '已按要求整改', cls: 'bg-emerald-50 text-emerald-800 border-emerald-200 dark-badge-pass', dot: 'bg-emerald-600', row: '' },
+  PARTIALLY_FIXED: { label: '部分整改', cls: 'bg-amber-50 text-amber-800 border-amber-200 dark-badge-partial', dot: 'bg-amber-500', row: 'row-partial' },
+  NOT_FIXED: { label: '未整改', cls: 'bg-red-50 text-red-700 border-red-200 dark-badge-fail', dot: 'bg-red-600', row: 'row-fail' },
 };
 
 async function api(url, opt = {}) {
@@ -78,7 +93,46 @@ async function api(url, opt = {}) {
   return data;
 }
 
-// 与后端 parsers.parse_page_range 规则一致，仅用于前端即时提示
+async function streamSSE(url, body, onEvent) {
+  let r;
+  try {
+    r = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  } catch (e) {
+    throw new Error('无法连接到本地服务，请确认 start.bat 黑色窗口没有被关闭');
+  }
+  if (!r.ok) {
+    let data = null;
+    try { data = await r.json(); } catch (e) {}
+    const d = data && data.detail;
+    throw new Error(typeof d === 'string' ? d : `请求失败（${r.status}）`);
+  }
+  const reader = r.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buf = '';
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    let idx;
+    while ((idx = buf.indexOf('\n\n')) !== -1) {
+      const chunk = buf.slice(0, idx);
+      buf = buf.slice(idx + 2);
+      let event = 'message', dataStr = '';
+      for (const line of chunk.split(/\r?\n/)) {
+        if (line.startsWith('event:')) event = line.slice(6).trim();
+        else if (line.startsWith('data:')) dataStr += line.slice(5).trim();
+      }
+      if (dataStr) {
+        try { onEvent(event, JSON.parse(dataStr)); } catch (e) {}
+      }
+    }
+  }
+}
+
 function parseRange(text, total) {
   let t = (text || '').trim();
   if (!t) return { count: total };
@@ -97,6 +151,36 @@ function parseRange(text, total) {
 
 function escHtml(s) {
   return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function extractPageNumbers(text) {
+  const s = String(text || '');
+  const found = new Set();
+  const patterns = [
+    /\[?\b[Pp]\.?\s*(\d{1,4})\b\]?/g,
+    /第\s*(\d{1,4})\s*(?:[-~–—至]\s*(\d{1,4})\s*)?页/g,
+    /\b[Pp]age\s*\.?\s*(\d{1,4})\b/g,
+  ];
+  for (const re of patterns) {
+    let m;
+    while ((m = re.exec(s)) !== null) {
+      const p1 = parseInt(m[1], 10);
+      if (p1 >= 1 && p1 <= 2000) found.add(p1);
+      if (m[2]) {
+        const p2 = parseInt(m[2], 10);
+        if (p2 >= 1 && p2 <= 2000 && p2 !== p1) found.add(p2);
+      }
+    }
+  }
+  return Array.from(found).sort((a, b) => a - b).slice(0, 8);
+}
+
+function renderChatMarkdown(text) {
+  const raw = String(text || '');
+  const html = window.marked ? marked.parse(raw) : `<p>${escHtml(raw).replace(/\n/g, '<br>')}</p>`;
+  return html.replace(/\[P\.?(\d{1,4})\]/gi, (_, p) =>
+    `<button type="button" class="page-chip" data-page="${p}" title="点击预览第 ${p} 页原图">P.${p}</button>`
+  );
 }
 
 function buildHighlightedStdHtml(fullText, issues) {
@@ -139,10 +223,93 @@ function buildHighlightedStdHtml(fullText, issues) {
   return html;
 }
 
+function buildBilingualEmail(rec, items, includePartial = true) {
+  const targets = items.filter(x => x._st === 'FAIL' || (includePartial && x._st === 'PARTIAL'));
+  const orderNo = rec.order_no || 'N/A';
+  const proj = rec.project || 'N/A';
+  const stdName = rec.standard_name || 'Applicable Standard';
+  const catCn = rec.category === 'manual' ? '产品使用说明书' : '产品标签/铭牌';
+  const catEn = rec.category === 'manual' ? 'User Manual / Instructions for Use' : 'Product Marking / Label';
+
+  const subject = `[Rectification Notice / 合规整改通知] ${orderNo} - ${proj} (${stdName})`;
+
+  const cnLines = [
+    '尊敬的客户，您好：',
+    '',
+    `针对贵司送检单号 ${orderNo}（样品型号：${proj}）所提交的${catCn}，我司实验室已依据标准 ${stdName} 完成条款合规核查。`,
+    `本次共检出 ${targets.length} 项需补充或确认整改的条款，请对照以下缺失点及标准原文进行修订，并于修订完成后反馈新版文件以供复核：`,
+    '',
+  ];
+  const enLines = [
+    'Dear Client,',
+    '',
+    `Following our compliance review of the submitted ${catEn} for Order No. ${orderNo} (Model / Sample: ${proj}) against ${stdName}, ${targets.length} item(s) require rectification or clarification prior to final approval. Please revise the documentation accordingly and provide the updated version for re-verification:`,
+    '',
+  ];
+
+  targets.forEach((x, idx) => {
+    const stCn = x._st === 'FAIL' ? '不符合（未包含）' : '不完整 / 需确认';
+    const stEn = x._st === 'FAIL' ? 'Non-Compliant (Missing)' : 'Incomplete / Clarification Required';
+    cnLines.push(`${idx + 1}. 条款 ${x.clause} [${stCn}]`);
+    cnLines.push(`   - 缺失/整改说明：${x.gap_analysis || x.requirement_cn}`);
+    if (x.location && x.location !== '未找到') cnLines.push(`   - 当前定位：${x.location}`);
+    if (x.standard_text) cnLines.push(`   - 标准原文要求：\n     ${x.standard_text.replace(/\n/g, '\n     ')}`);
+    cnLines.push('');
+
+    enLines.push(`${idx + 1}. Clause ${x.clause} [${stEn}]`);
+    enLines.push(`   - Finding: ${x.gap_analysis || x.requirement_cn}`);
+    if (x.standard_text) enLines.push(`   - Standard Requirement (Verbatim):\n     ${x.standard_text.replace(/\n/g, '\n     ')}`);
+    enLines.push('');
+  });
+
+  if (!targets.length) {
+    cnLines.push('本次核查未发现不符合或待整改条款。', '');
+    enLines.push('No non-compliant or incomplete items were identified during this review.', '');
+  }
+
+  cnLines.push('如有任何疑问，欢迎随时与本实验室联系。', '此致', 'SGS 轻工产品合规检测团队', '', '------------------------------------------------------------', '');
+  enLines.push('Should you have any questions, please feel free to contact our laboratory team.', 'Best regards,', 'Hardlines Compliance Testing Team');
+
+  const plain = [...cnLines, ...enLines].join('\n');
+
+  const rowsHtml = targets.map((x, idx) => {
+    const isFail = x._st === 'FAIL';
+    const badgeBg = isFail ? '#fee2e2' : '#fef3c7';
+    const badgeFg = isFail ? '#b91c1c' : '#a16207';
+    const stText = isFail ? '不符合 / Missing' : '不完整 / Incomplete';
+    return `<tr>
+      <td style="border:1px solid #d4d4d8;padding:6px 8px;text-align:center;vertical-align:top;">${idx + 1}</td>
+      <td style="border:1px solid #d4d4d8;padding:6px 8px;font-family:Consolas,monospace;vertical-align:top;white-space:nowrap;">${escHtml(x.clause)}</td>
+      <td style="border:1px solid #d4d4d8;padding:6px 8px;vertical-align:top;"><span style="background:${badgeBg};color:${badgeFg};padding:2px 6px;border-radius:3px;font-weight:600;font-size:12px;">${stText}</span></td>
+      <td style="border:1px solid #d4d4d8;padding:6px 8px;vertical-align:top;">${escHtml(x.gap_analysis || x.requirement_cn)}</td>
+      <td style="border:1px solid #d4d4d8;padding:6px 8px;font-family:Calibri,Arial,sans-serif;background:#fefce8;vertical-align:top;white-space:pre-wrap;">${escHtml(x.standard_text || '')}</td>
+    </tr>`;
+  }).join('');
+
+  const html = `<div style="font-family:'Microsoft YaHei',Calibri,Arial,sans-serif;font-size:13px;color:#18181b;line-height:1.6;">
+    <p>尊敬的客户，您好：</p>
+    <p>针对贵司送检单号 <b>${escHtml(orderNo)}</b>（样品型号：${escHtml(proj)}）所提交的${escHtml(catCn)}，我司实验室已依据标准 <b>${escHtml(stdName)}</b> 完成条款合规核查。本次共检出 <b>${targets.length}</b> 项需补充或确认整改的条款，请对照下表进行修订并反馈新版文件以供复核：</p>
+    <p style="color:#3f3f46;">Dear Client,<br>Following our compliance review of the submitted ${escHtml(catEn)} for Order No. <b>${escHtml(orderNo)}</b> (Model: ${escHtml(proj)}) against <b>${escHtml(stdName)}</b>, please address the following <b>${targets.length}</b> item(s) and provide the revised document for re-verification:</p>
+    ${targets.length ? `<table style="border-collapse:collapse;width:100%;font-size:12px;margin:12px 0;">
+      <thead><tr style="background:#18181b;color:#ffffff;">
+        <th style="border:1px solid #18181b;padding:6px 8px;width:36px;">#</th>
+        <th style="border:1px solid #18181b;padding:6px 8px;text-align:left;width:100px;">Clause / 条款</th>
+        <th style="border:1px solid #18181b;padding:6px 8px;text-align:left;width:130px;">Status / 判定</th>
+        <th style="border:1px solid #18181b;padding:6px 8px;text-align:left;">Gap / 缺失说明</th>
+        <th style="border:1px solid #18181b;padding:6px 8px;text-align:left;">Standard Requirement (Verbatim) / 标准原文</th>
+      </tr></thead>
+      <tbody>${rowsHtml}</tbody>
+    </table>` : '<p style="color:#15803d;font-weight:600;">无不符合或待整改条款 / No non-compliant items identified.</p>'}
+    <p>如有任何疑问，欢迎随时联系。<br>Best regards,<br>Hardlines Compliance Testing Team</p>
+  </div>`;
+
+  return { subject, plain, html, count: targets.length };
+}
+
 const ResultView = {
   template: '#tpl-result',
   props: ['rec', 'inOrder'],
-  emits: ['notify', 'updated', 'openOrder'],
+  emits: ['notify', 'updated', 'openOrder', 'openPdf', 'openChat', 'openEmail'],
   setup(props, { emit }) {
     const filter = ref('ALL');
     const manualStatuses = ref([]);
@@ -175,6 +342,7 @@ const ResultView = {
     const issues = computed(() => items.value.filter(x => x._st === 'FAIL' || x._st === 'PARTIAL'));
     const langIssues = computed(() => props.rec?.result?.language_issues ?? null);
     const recheck = computed(() => props.rec?.result?.recheck || null);
+    const hasPdf = computed(() => (props.rec?.file_refs || []).some(r => r.type === 'pdf'));
     const rectCounts = computed(() => {
       const rs = recheck.value?.rectifications || [];
       return {
@@ -225,11 +393,10 @@ const ResultView = {
         overall_comment: props.rec?.result?.summary?.overall_comment || '',
       };
     });
-    // shortcut: 模型输出未做 HTML 消毒，仅限本机使用；如需对外部署请引入 DOMPurify
     const md = computed(() => window.marked ? marked.parse(props.rec?.raw || '')
       : '<pre>' + (props.rec?.raw || '').replace(/</g, '&lt;') + '</pre>');
     const cards = computed(() => [
-      { k: 'ALL', label: '总条款', v: s.value.total, numCls: 'text-zinc-900', bar: 'bg-zinc-900' },
+      { k: 'ALL', label: '总条款', v: s.value.total, numCls: 'text-zinc-900 dark-text-primary', bar: 'bg-zinc-900 dark-bar-primary' },
       { k: 'PASS', label: '符合', v: s.value.pass, numCls: 'text-emerald-700', bar: 'bg-emerald-600' },
       { k: 'PARTIAL', label: '不完整', v: s.value.partial, numCls: 'text-amber-700', bar: 'bg-amber-500' },
       { k: 'FAIL', label: '不符合', v: s.value.fail, numCls: 'text-red-700', bar: 'bg-red-600' },
@@ -239,9 +406,10 @@ const ResultView = {
       { k: 'ALL', label: '全部' }, { k: 'ISSUE', label: '不符合与不完整' }, { k: 'FAIL', label: '不符合' },
       { k: 'PARTIAL', label: '不完整' }, { k: 'PASS', label: '符合' }, { k: 'NA', label: '不适用' },
     ];
+    function pageNums(text) { return extractPageNumbers(text); }
     return {
-      filter, items, shown, issues, langIssues, recheck, rectCounts, stdBox, stdHtml, copyStdHtml, s, md, cards, filters,
-      STATUS, MANUAL_OPTS, RECTIFY_STATUS, manualStatuses, onManualChange, reviewed, dirty, saving, reportReady, changedCount, confirmReview,
+      filter, items, shown, issues, langIssues, recheck, hasPdf, rectCounts, stdBox, stdHtml, copyStdHtml, s, md, cards, filters,
+      STATUS, MANUAL_OPTS, RECTIFY_STATUS, manualStatuses, onManualChange, reviewed, dirty, saving, reportReady, changedCount, confirmReview, pageNums,
     };
   },
 };
@@ -262,6 +430,16 @@ const app = createApp({
     const launched = ref(false);
     const view = ref('manual');
     const viewTitle = computed(() => NAV.find(n => n.k === view.value).label);
+
+    // ---------- 暗/亮双主题 ----------
+    const dark = ref(localStorage.getItem('cw_theme') === 'dark');
+    function applyTheme(isDark) {
+      document.documentElement.classList.toggle('dark', isDark);
+      localStorage.setItem('cw_theme', isDark ? 'dark' : 'light');
+    }
+    function toggleTheme() { dark.value = !dark.value; applyTheme(dark.value); }
+    applyTheme(dark.value);
+
     function enterWorkbench(target = 'manual') {
       if (target === 'orders') orderDetail.value = null;
       view.value = target;
@@ -288,9 +466,16 @@ const app = createApp({
     }
     async function safe(fn) { try { return await fn(); } catch (e) { toast(e.message, 'err'); } }
 
-    // ---------- API 配置 ----------
+    // ---------- API 配置 + DeepSeek 官方适配 ----------
     const configs = ref([]);
     const activeCfg = computed(() => configs.value.find(c => c.is_active));
+    const isDeepSeekTextOnly = computed(() => {
+      const c = activeCfg.value;
+      if (!c) return false;
+      const base = (c.base_url || '').toLowerCase();
+      const m = (c.model || '').toLowerCase();
+      return base.includes('api.deepseek.com') || m === 'deepseek-chat' || m === 'deepseek-reasoner' || m.startsWith('deepseek-chat-') || m.startsWith('deepseek-reasoner-');
+    });
     const loadConfigs = () => safe(async () => { configs.value = await api('/api/configs'); });
     const activate = id => safe(async () => {
       await api(`/api/configs/${id}/activate`, { method: 'POST' });
@@ -333,6 +518,15 @@ const app = createApp({
     function editCfg(c) {
       cfgForm.value = c ? { id: c.id, name: c.name, base_url: c.base_url, api_key: '', masked: c.api_key_masked }
         : { name: '', base_url: 'https://api.openai.com/v1', api_key: '' };
+    }
+    function applyDeepSeekPreset() {
+      if (!cfgForm.value) {
+        cfgForm.value = { name: 'DeepSeek 官方', base_url: 'https://api.deepseek.com', api_key: '' };
+      } else {
+        cfgForm.value.name = 'DeepSeek 官方';
+        cfgForm.value.base_url = 'https://api.deepseek.com';
+      }
+      toast('已填入 DeepSeek 官方预设，请输入 API Key 后保存并拉取模型');
     }
     const saveCfg = () => safe(async () => {
       const f = cfgForm.value;
@@ -382,8 +576,13 @@ const app = createApp({
       await loadStandards();
     });
 
-    // ---------- 工作台（说明书 / 标签 各自独立） ----------
-    const mk = () => ({ files: [], order_no: '', project: '', standard_ids: [], mode: 'vision', spellcheck: false, loading: false, uploading: false, error: '', result: null, elapsed: 0, dragging: false });
+    // ---------- 工作台（说明书 / 标签 各自独立 + SSE 进度与断点重试） ----------
+    const mk = () => ({
+      files: [], order_no: '', project: '', standard_ids: [], mode: 'vision', spellcheck: false,
+      loading: false, uploading: false, error: '', result: null, elapsed: 0, dragging: false,
+      jobId: '', progressPct: 0, progressStage: '', batches: [], streamChars: 0,
+      reasoningChars: 0, reasoningTail: '', failedBatches: [], aborting: false,
+    });
     const wb = reactive({ manual: mk(), label: mk() });
     const cw = computed(() => wb[view.value]);
     const stdOptions = computed(() => standards.value.filter(s => s.category === view.value));
@@ -397,9 +596,9 @@ const app = createApp({
     });
     function addStandardRow() {
       const w = cw.value, opts = stdOptions.value;
-      if (!opts.length) return toast('当前类别下暂无标准，请先点击“快速录入新标准”', 'err');
+      if (!opts.length) return toast('当前类别下暂无标准，请先点击“录入新标准”', 'err');
       const next = opts.find(s => !w.standard_ids.includes(s.id));
-      if (!next) return toast('当前类别下的已有标准已全部添加，可点击“快速录入新标准”新增', 'err');
+      if (!next) return toast('当前类别下的已有标准已全部添加，可点击“录入新标准”新增', 'err');
       w.standard_ids.push(next.id);
     }
     function removeStandardRow(idx) {
@@ -432,6 +631,9 @@ const app = createApp({
       if (w.mode !== 'vision') return 0;
       return w.files.reduce((n, f) => n + (f.type === 'pdf' ? (rangeInfo(f).count || 0) : f.images), 0);
     }
+    function hasImageOnlyFiles(w) {
+      return (w.files || []).some(f => f.type === 'image');
+    }
     const fileIcon = t => ({ pdf: 'file-text', docx: 'file-text', xlsx: 'table', image: 'image' }[t] || 'file-text');
     function fileDesc(f) {
       if (f.type === 'pdf') return `PDF · 共 ${f.pages} 页`;
@@ -439,36 +641,170 @@ const app = createApp({
       return `${f.type === 'docx' ? 'Word' : 'Excel'} · 内嵌图片 ${f.images} 张`;
     }
     const fmtSize = b => b > 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.ceil(b / 1024) + ' KB';
+
+    function calcProgress(target, event, d) {
+      const total = Math.max(1, target.batches.length || d.total_batches || 1);
+      const doneCnt = target.batches.filter(b => b.status === 'done' || b.status === 'error').length;
+      if (event === 'extract_progress') {
+        const frac = (d.current || 0) / Math.max(1, d.total || 1);
+        target.progressPct = Math.min(95, Math.round(((doneCnt + frac * 0.25) / total) * 100));
+      } else if (event === 'batch_start') {
+        target.progressPct = Math.min(95, Math.round(((doneCnt + 0.3) / total) * 100));
+      } else if (event === 'batch_delta') {
+        const sub = Math.min(0.65, 0.3 + (d.chars || 0) / 8000);
+        target.progressPct = Math.min(96, Math.round(((doneCnt + sub) / total) * 100));
+      } else if (event === 'batch_done' || event === 'batch_error') {
+        target.progressPct = Math.min(98, Math.round((doneCnt / total) * 100));
+      } else if (event === 'complete') {
+        target.progressPct = 100;
+      }
+    }
+
+    async function executeStreamCheck(target, url, body, onComplete) {
+      target.loading = true;
+      target.error = '';
+      target.aborting = false;
+      target.elapsed = 0;
+      target.streamChars = 0;
+      target.reasoningChars = 0;
+      target.reasoningTail = '';
+      if (!url.endsWith('/retry')) {
+        target.result = null;
+        target.batches = [];
+        target.failedBatches = [];
+        target.progressPct = 4;
+        target.progressStage = '正在初始化核查任务…';
+      } else {
+        target.progressStage = '正在重试失败批次…';
+      }
+      const timer = setInterval(() => target.elapsed++, 1000);
+      try {
+        await streamSSE(url, body, (ev, d) => {
+          if (ev === 'job_created') {
+            target.jobId = d.job_id;
+            target.batches = d.batches || [];
+            target.progressStage = d.retry_mode ? '正在重试失败批次…' : `已拆分为 ${d.total_batches} 个核查批次，准备解析文件…`;
+          } else if (ev === 'extract_progress') {
+            target.progressStage = d.message || `正在提取第 ${d.current}/${d.total} 页`;
+            calcProgress(target, ev, d);
+          } else if (ev === 'batch_start') {
+            target.batches = d.batches || target.batches;
+            target.streamChars = 0;
+            target.reasoningChars = 0;
+            target.reasoningTail = '';
+            target.progressStage = d.message || `正在核查批次 ${d.batch_index + 1}/${d.total_batches}`;
+            calcProgress(target, ev, d);
+          } else if (ev === 'batch_delta') {
+            target.streamChars = d.chars || 0;
+            target.reasoningChars = d.reasoning_chars || 0;
+            target.reasoningTail = d.reasoning_tail || target.reasoningTail;
+            target.progressStage = d.reasoning_chars && !d.chars
+              ? `批次 ${d.batch_index + 1}/${d.total_batches} · 推理模型思考中（已思考 ${d.reasoning_chars} 字）`
+              : `批次 ${d.batch_index + 1}/${d.total_batches} · AI 正在输出判定结果（已生成 ${d.chars} 字）`;
+            calcProgress(target, ev, d);
+          } else if (ev === 'batch_done') {
+            target.batches = d.batches || target.batches;
+            target.progressStage = `批次 ${d.batch_index + 1}/${d.total_batches} 核查完成`;
+            calcProgress(target, ev, d);
+          } else if (ev === 'batch_error') {
+            target.batches = d.batches || target.batches;
+            target.progressStage = `批次 ${d.batch_index + 1} 失败：${d.error}`;
+            calcProgress(target, ev, d);
+          } else if (ev === 'aborted') {
+            target.batches = d.batches || target.batches;
+            target.failedBatches = target.batches.filter(b => b.status === 'error' || b.status === 'aborted').map(b => b.index);
+            target.progressStage = d.message || '核查已中止';
+            if (d.record) onComplete(d.record, true, d);
+            else toast(d.message || '核查已中止', 'err');
+          } else if (ev === 'complete') {
+            target.batches = d.batches || target.batches;
+            target.failedBatches = d.failed_batches || [];
+            target.progressPct = 100;
+            target.progressStage = target.failedBatches.length
+              ? `部分完成：${d.completed_batches}/${d.total_batches} 批次成功，${target.failedBatches.length} 批次失败`
+              : '汇总完成';
+            if (d.record) {
+              onComplete(d.record, false, d);
+            } else if (target.failedBatches.length) {
+              target.error = '所有批次均失败，请检查上方失败批次原因后点击“仅重试失败批次”。';
+            }
+          }
+        });
+      } catch (e) {
+        target.error = e.message;
+      }
+      clearInterval(timer);
+      target.loading = false;
+      target.aborting = false;
+    }
+
+    async function abortJob(target) {
+      if (!target.jobId || target.aborting) return;
+      target.aborting = true;
+      target.progressStage = '正在中止当前批次并保存已完成结果…';
+      try {
+        await api(`/api/check/${target.jobId}/abort`, { method: 'POST' });
+      } catch (e) {
+        toast(e.message, 'err');
+      }
+    }
+
+    async function retryFailedBatches(target, isRecheck = false) {
+      if (!target.jobId || target.loading) return;
+      await executeStreamCheck(target, `/api/check/${target.jobId}/retry`, {}, async (rec, aborted, d) => {
+        if (isRecheck) {
+          await openOrder(orderDetail.value.order_no, orderTab.value);
+          activeRoundId.value = rec.id;
+          await loadOrders();
+          toast(d.failed_batches?.length ? '重试完成，但仍有批次失败' : `第 ${rec.round} 轮失败批次重试完成`);
+        } else {
+          target.result = rec;
+          await loadOrders();
+          toast(d.failed_batches?.length ? '重试完成，但仍有批次失败' : '失败批次重试完成，结果已自动合并');
+        }
+      });
+    }
+
     async function runCheck() {
       const w = cw.value, cat = view.value;
       if (!activeCfg.value) return toast('请先在【API 设置】中添加并启用 API 配置', 'err');
       if (!activeCfg.value.model) return toast('请先在页面顶部选择模型', 'err');
       if (!w.order_no.trim()) return toast('请先输入单号（例如：CZHL2611019425SP）', 'err');
       if (!w.files.length) return toast('请先上传待核查文件', 'err');
+      if (isDeepSeekTextOnly.value && w.mode === 'vision') {
+        if (hasImageOnlyFiles(w)) {
+          return toast('DeepSeek 官方模型不支持图片输入，当前包含纯图片文件，请切换支持视觉的模型', 'err');
+        }
+        w.mode = 'text';
+        toast('检测到 DeepSeek 官方模型，已自动切换为纯文本提取模式');
+      }
       const sids = Array.from(new Set(w.standard_ids.filter(Boolean)));
       if (!sids.length) return toast('请至少选择一个核查依据标准', 'err');
       const bad = w.files.find(f => rangeInfo(f)?.error);
       if (bad) return toast(`“${bad.name}”页码范围有误：${rangeInfo(bad).error}`, 'err');
-      w.loading = true; w.error = ''; w.result = null; w.elapsed = 0;
-      const timer = setInterval(() => w.elapsed++, 1000);
-      try {
-        w.result = await api('/api/check', {
-          method: 'POST',
-          body: { category: cat, standard_ids: sids, order_no: w.order_no.trim(), project: w.project, mode: w.mode, spellcheck: !!w.spellcheck, files: w.files.map(f => ({ id: f.id, range: f.range || '' })) },
-        });
+
+      await executeStreamCheck(w, '/api/check/stream', {
+        category: cat, standard_ids: sids, order_no: w.order_no.trim(), project: w.project,
+        mode: w.mode, spellcheck: !!w.spellcheck, files: w.files.map(f => ({ id: f.id, range: f.range || '' })),
+      }, async (rec, aborted, d) => {
+        w.result = rec;
         await loadOrders();
-        toast(`核查完成，已归入单号 ${w.result.order_no}`);
-      } catch (e) { w.error = e.message; }
-      clearInterval(timer);
-      w.loading = false;
+        if (aborted) toast(`已中止并保留已完成批次结果（单号 ${rec.order_no}）`);
+        else if (d.failed_batches?.length) toast(`部分批次失败，已保留成功结果，可点击“仅重试失败批次”`, 'err');
+        else toast(`核查完成，已归入单号 ${rec.order_no}`);
+      });
     }
     const fmtTime = s => `${Math.floor(s / 60)} 分 ${s % 60} 秒`;
 
-    // ---------- 单号管理与整改复查 ----------
+    // ---------- 单号管理与整改复查（完整保留并接入 SSE） ----------
     const orders = ref([]), orderQuery = ref(''), orderDetail = ref(null);
     const orderTab = ref('manual'), activeRoundId = ref(null);
     const orderEdit = reactive({ project: '', note: '' });
-    const rc = reactive({ parent_id: null, files: [], mode: 'vision', spellcheck: false, uploading: false, loading: false, error: '', elapsed: 0, dragging: false });
+    const rc = reactive({
+      parent_id: null, files: [], mode: 'vision', spellcheck: false, uploading: false, loading: false,
+      error: '', elapsed: 0, dragging: false, jobId: '', progressPct: 0, progressStage: '',
+      batches: [], streamChars: 0, reasoningChars: 0, reasoningTail: '', failedBatches: [], aborting: false,
+    });
     const loadOrders = () => safe(async () => { orders.value = await api('/api/orders?q=' + encodeURIComponent(orderQuery.value)); });
     const orderRounds = computed(() => orderDetail.value ? (orderDetail.value[orderTab.value] || []) : []);
     const activeRound = computed(() => orderRounds.value.find(r => r.id === activeRoundId.value) || orderRounds.value[0] || null);
@@ -484,7 +820,7 @@ const app = createApp({
       const list = orderRounds.value;
       activeRoundId.value = list[0]?.id ?? null;
       rc.parent_id = list[0]?.id ?? null;
-      rc.files = []; rc.error = '';
+      rc.files = []; rc.error = ''; rc.batches = []; rc.failedBatches = [];
     }
     watch(orderTab, syncOrderTab);
     async function openOrder(orderNo, preferCat = null) {
@@ -524,32 +860,34 @@ const app = createApp({
       if (!activeCfg.value) return toast('请先在【API 设置】中添加并启用 API 配置', 'err');
       if (!activeCfg.value.model) return toast('请先在页面顶部选择模型', 'err');
       if (!rc.files.length) return toast('请先上传客户修改后的新版文件', 'err');
+      if (isDeepSeekTextOnly.value && rc.mode === 'vision') {
+        if (hasImageOnlyFiles(rc)) {
+          return toast('DeepSeek 官方模型不支持图片输入，请切换支持视觉的模型', 'err');
+        }
+        rc.mode = 'text';
+        toast('检测到 DeepSeek 官方模型，已自动切换为纯文本提取模式');
+      }
       const bad = rc.files.find(f => rangeInfo(f)?.error);
       if (bad) return toast(`“${bad.name}”页码范围有误：${rangeInfo(bad).error}`, 'err');
-      rc.loading = true; rc.error = ''; rc.elapsed = 0;
-      const timer = setInterval(() => rc.elapsed++, 1000);
-      try {
-        const res = await api('/api/check', {
-          method: 'POST',
-          body: {
-            category: orderTab.value,
-            standard_ids: base.standard_ids && base.standard_ids.length ? base.standard_ids : [base.standard_id],
-            order_no: orderDetail.value.order_no,
-            project: orderDetail.value.project || base.project || '',
-            mode: rc.mode,
-            spellcheck: !!rc.spellcheck,
-            parent_id: base.id,
-            files: rc.files.map(f => ({ id: f.id, range: f.range || '' })),
-          },
-        });
+
+      await executeStreamCheck(rc, '/api/check/stream', {
+        category: orderTab.value,
+        standard_ids: base.standard_ids && base.standard_ids.length ? base.standard_ids : [base.standard_id],
+        order_no: orderDetail.value.order_no,
+        project: orderDetail.value.project || base.project || '',
+        mode: rc.mode,
+        spellcheck: !!rc.spellcheck,
+        parent_id: base.id,
+        files: rc.files.map(f => ({ id: f.id, range: f.range || '' })),
+      }, async (res, aborted, d) => {
         rc.files = [];
         await openOrder(orderDetail.value.order_no, orderTab.value);
         activeRoundId.value = res.id;
         await loadOrders();
-        toast(`第 ${res.round} 轮整改复查完成`);
-      } catch (e) { rc.error = e.message; }
-      clearInterval(timer);
-      rc.loading = false;
+        if (aborted) toast(`复查已中止，已保留第 ${res.round} 轮已完成批次`);
+        else if (d.failed_batches?.length) toast('复查部分批次失败，可点击“仅重试失败批次”', 'err');
+        else toast(`第 ${res.round} 轮整改复查完成`);
+      });
     }
     function onOrderRoundUpdated(updated) {
       const list = orderDetail.value?.[orderTab.value];
@@ -559,18 +897,266 @@ const app = createApp({
       loadOrders();
     }
     function orderCatBadge(latest) {
-      if (!latest) return { text: '未核查', cls: 'bg-zinc-100 text-zinc-500 border-zinc-200', dot: 'bg-zinc-400' };
+      if (!latest) return { text: '未核查', cls: 'bg-zinc-100 text-zinc-500 border-zinc-200 dark-badge-na', dot: 'bg-zinc-400' };
       const r = `第 ${latest.round || 1} 轮`;
-      if (latest.unstructured) return { text: `${r} · 非结构化`, cls: 'bg-amber-50 text-amber-800 border-amber-200', dot: 'bg-amber-500' };
-      if (!latest.fail_count && !latest.partial_count) return { text: `${r} · 全部符合`, cls: 'bg-emerald-50 text-emerald-800 border-emerald-200', dot: 'bg-emerald-600' };
+      if (latest.unstructured) return { text: `${r} · 非结构化`, cls: 'bg-amber-50 text-amber-800 border-amber-200 dark-badge-partial', dot: 'bg-amber-500' };
+      if (!latest.fail_count && !latest.partial_count) return { text: `${r} · 全部符合`, cls: 'bg-emerald-50 text-emerald-800 border-emerald-200 dark-badge-pass', dot: 'bg-emerald-600' };
       const parts = [];
       if (latest.fail_count) parts.push(`不符合 ${latest.fail_count}`);
       if (latest.partial_count) parts.push(`不完整 ${latest.partial_count}`);
       return {
         text: `${r} · ${parts.join(' / ')}`,
-        cls: latest.fail_count ? 'bg-red-50 text-red-700 border-red-200' : 'bg-amber-50 text-amber-800 border-amber-200',
+        cls: latest.fail_count ? 'bg-red-50 text-red-700 border-red-200 dark-badge-fail' : 'bg-amber-50 text-amber-800 border-amber-200 dark-badge-partial',
         dot: latest.fail_count ? 'bg-red-600' : 'bg-amber-500',
       };
+    }
+
+    // ---------- 模块 4：PDF 原页高清预览抽屉 ----------
+    const pdfDrawer = reactive({
+      open: false, historyId: null, files: [], activeFileId: '', fileName: '',
+      page: 1, totalPages: 1, zoom: 100, loading: false, error: '', imgUrl: '',
+    });
+    function loadPdfPage() {
+      if (!pdfDrawer.historyId || !pdfDrawer.page) return;
+      pdfDrawer.loading = true;
+      pdfDrawer.error = '';
+      const q = new URLSearchParams({ dpi: '160' });
+      if (pdfDrawer.activeFileId) q.set('file_id', pdfDrawer.activeFileId);
+      pdfDrawer.imgUrl = `/api/history/${pdfDrawer.historyId}/page/${pdfDrawer.page}?${q.toString()}`;
+    }
+    function openPdfPreview({ rec, page }) {
+      const pdfs = (rec?.file_refs || []).filter(r => r.type === 'pdf');
+      if (!pdfs.length) {
+        return toast('该记录未关联可预览的 PDF 原文件（可能为旧版记录或非 PDF 文件）', 'err');
+      }
+      const target = pdfs[0];
+      pdfDrawer.historyId = rec.id;
+      pdfDrawer.files = pdfs;
+      pdfDrawer.activeFileId = target.id;
+      pdfDrawer.fileName = target.name;
+      pdfDrawer.totalPages = target.pages || 1;
+      pdfDrawer.page = Math.max(1, Math.min(Number(page) || 1, pdfDrawer.totalPages));
+      pdfDrawer.zoom = 100;
+      pdfDrawer.open = true;
+      loadPdfPage();
+    }
+    function switchPdfFile(fid) {
+      const f = pdfDrawer.files.find(x => x.id === fid);
+      if (!f) return;
+      pdfDrawer.activeFileId = f.id;
+      pdfDrawer.fileName = f.name;
+      pdfDrawer.totalPages = f.pages || 1;
+      pdfDrawer.page = 1;
+      loadPdfPage();
+    }
+    function stepPdfPage(delta) {
+      const next = pdfDrawer.page + delta;
+      if (next < 1 || next > pdfDrawer.totalPages) return;
+      pdfDrawer.page = next;
+      loadPdfPage();
+    }
+    function onPdfImgError() {
+      pdfDrawer.loading = false;
+      pdfDrawer.error = '无法加载该页 PDF 图像（原文件可能已超过 7 天清理期或页码越界）';
+    }
+
+    // ---------- 模块 3：检查后“询问 AI”文档对话抽屉 ----------
+    const chatDrawer = reactive({
+      open: false, rec: null, messages: [], pageCount: 0, input: '', sending: false,
+      streamingText: '', streamingReasoning: '', error: '',
+    });
+    const chatScroll = ref(null);
+    const QUICK_QUESTIONS = [
+      '这份说明书里样品重量和最大载重是多少？',
+      '文档中提到了哪些安全警示语（WARNING/CAUTION）？',
+      '推荐的紧固扭矩或轮胎气压参数是多少？',
+      '维护保养与检查周期写了哪些内容？',
+    ];
+    async function scrollChatBottom() {
+      await nextTick();
+      if (chatScroll.value) chatScroll.value.scrollTop = chatScroll.value.scrollHeight;
+    }
+    async function openChatDrawer(rec) {
+      chatDrawer.rec = rec;
+      chatDrawer.open = true;
+      chatDrawer.error = '';
+      chatDrawer.streamingText = '';
+      chatDrawer.streamingReasoning = '';
+      try {
+        const d = await api(`/api/history/${rec.id}/chat`);
+        chatDrawer.messages = d.messages || [];
+        chatDrawer.pageCount = d.page_count || 0;
+        await scrollChatBottom();
+      } catch (e) {
+        chatDrawer.error = e.message;
+      }
+    }
+    async function clearChat() {
+      if (!chatDrawer.rec || !confirm('确定清空当前文档的对话记录吗？')) return;
+      await safe(async () => {
+        await api(`/api/history/${chatDrawer.rec.id}/chat`, { method: 'DELETE' });
+        chatDrawer.messages = [];
+        toast('对话已清空');
+      });
+    }
+    async function sendChat(presetQ = null) {
+      const q = (typeof presetQ === 'string' ? presetQ : chatDrawer.input).trim();
+      if (!q || chatDrawer.sending || !chatDrawer.rec) return;
+      chatDrawer.input = '';
+      chatDrawer.error = '';
+      chatDrawer.messages.push({ id: 'u-' + Date.now(), role: 'user', content: q, reasoning: '' });
+      chatDrawer.sending = true;
+      chatDrawer.streamingText = '';
+      chatDrawer.streamingReasoning = '';
+      await scrollChatBottom();
+      try {
+        await streamSSE(`/api/history/${chatDrawer.rec.id}/chat`, { question: q }, (ev, d) => {
+          if (ev === 'reasoning') {
+            chatDrawer.streamingReasoning += d.delta || '';
+            scrollChatBottom();
+          } else if (ev === 'delta') {
+            chatDrawer.streamingText += d.delta || '';
+            scrollChatBottom();
+          } else if (ev === 'done') {
+            chatDrawer.messages.push({
+              id: d.id || 'a-' + Date.now(), role: 'assistant',
+              content: d.content || chatDrawer.streamingText,
+              reasoning: d.reasoning || chatDrawer.streamingReasoning,
+            });
+            chatDrawer.streamingText = '';
+            chatDrawer.streamingReasoning = '';
+            scrollChatBottom();
+          } else if (ev === 'error') {
+            chatDrawer.error = d.error || '对话请求失败';
+          }
+        });
+      } catch (e) {
+        chatDrawer.error = e.message;
+      }
+      chatDrawer.sending = false;
+    }
+    function onChatContentClick(e) {
+      const btn = e.target.closest('[data-page]');
+      if (!btn || !chatDrawer.rec) return;
+      const p = parseInt(btn.getAttribute('data-page'), 10);
+      if (p) openPdfPreview({ rec: chatDrawer.rec, page: p });
+    }
+
+    // ---------- 模块 5：双语整改通知邮件弹窗 ----------
+    const emailModal = reactive({
+      open: false, rec: null, items: [], includePartial: true, subject: '', plain: '', html: '', count: 0,
+    });
+    function rebuildEmail() {
+      if (!emailModal.rec) return;
+      const d = buildBilingualEmail(emailModal.rec, emailModal.items, emailModal.includePartial);
+      emailModal.subject = d.subject;
+      emailModal.plain = d.plain;
+      emailModal.html = d.html;
+      emailModal.count = d.count;
+    }
+    function openEmailModal({ rec, items }) {
+      emailModal.rec = rec;
+      emailModal.items = items || [];
+      emailModal.includePartial = true;
+      rebuildEmail();
+      emailModal.open = true;
+    }
+    async function copyEmailPlain() {
+      try {
+        await navigator.clipboard.writeText(`Subject: ${emailModal.subject}\n\n${emailModal.plain}`);
+        toast('已复制纯文本双语整改邮件');
+      } catch (e) { toast('复制失败，请手动全选复制', 'err'); }
+    }
+    async function copyEmailHtml() {
+      try {
+        if (navigator.clipboard && window.ClipboardItem) {
+          await navigator.clipboard.write([new ClipboardItem({
+            'text/html': new Blob([emailModal.html], { type: 'text/html' }),
+            'text/plain': new Blob([emailModal.plain], { type: 'text/plain' }),
+          })]);
+        } else {
+          await navigator.clipboard.writeText(emailModal.plain);
+        }
+        toast('已复制富文本邮件（可直接粘贴至 Outlook）');
+      } catch (e) { toast('复制失败，请改用“复制纯文本”', 'err'); }
+    }
+
+    // ---------- 模块 6：GitHub 零 Git 热更新 ----------
+    const updateModal = ref(false);
+    const updateState = reactive({
+      current_version: '2.0.0', latest_version: '2.0.0', has_update: false,
+      changelog: '', repo: 'Meacle/compliance-workbench', branch: 'main', auto_check: true,
+      checked_at: '', error: '', checking: false, applying: false, restarting: false,
+    });
+    const updateForm = reactive({ repo: 'Meacle/compliance-workbench', branch: 'main', auto_check: true });
+    async function loadUpdateStatus() {
+      try {
+        const d = await api('/api/update/status');
+        Object.assign(updateState, d);
+        updateForm.repo = d.repo;
+        updateForm.branch = d.branch;
+        updateForm.auto_check = !!d.auto_check;
+      } catch (e) {}
+    }
+    async function checkUpdate(silent = false) {
+      updateState.checking = true;
+      try {
+        const d = await api('/api/update/check', { method: 'POST' });
+        Object.assign(updateState, d);
+        if (!silent) {
+          if (d.error) toast(d.error, 'err');
+          else if (d.has_update) toast(`发现新版本 v${d.latest_version}，可点击一键热更新`);
+          else toast(`当前已是最新版本 v${d.current_version}`);
+        }
+      } catch (e) {
+        if (!silent) toast(e.message, 'err');
+      }
+      updateState.checking = false;
+    }
+    async function saveUpdateCfg() {
+      await safe(async () => {
+        const d = await api('/api/update/config', { method: 'PUT', body: { ...updateForm } });
+        updateState.repo = d.repo;
+        updateState.branch = d.branch;
+        updateState.auto_check = d.auto_check;
+        toast('更新源配置已保存');
+      });
+    }
+    function pollHealthAndReload() {
+      let tries = 0;
+      const timer = setInterval(async () => {
+        tries++;
+        try {
+          const r = await fetch('/api/health', { cache: 'no-store' });
+          if (r.ok) {
+            clearInterval(timer);
+            location.reload();
+          }
+        } catch (e) {}
+        if (tries > 40) {
+          clearInterval(timer);
+          updateState.restarting = false;
+          toast('请手动刷新页面或重新双击 start.bat', 'err');
+        }
+      }, 1200);
+    }
+    async function applyUpdate() {
+      if (!confirm(`确定从 ${updateState.repo} (${updateState.branch}) 拉取最新代码并热更新吗？\n您的 data/ 数据库、venv 环境与 update_config.json 将受到绝对保护。`)) return;
+      updateState.applying = true;
+      try {
+        const d = await api('/api/update/apply', { method: 'POST' });
+        toast(`代码已更新至 v${d.new_version}（覆盖 ${d.updated_count} 个文件）`);
+        if (d.restarting) {
+          updateState.restarting = true;
+          setTimeout(pollHealthAndReload, 2500);
+        } else {
+          await loadUpdateStatus();
+          toast('更新完成，请重启本地服务以生效最新后端代码');
+        }
+      } catch (e) {
+        toast(e.message, 'err');
+      }
+      updateState.applying = false;
     }
 
     // ---------- 提示词 ----------
@@ -602,16 +1188,27 @@ const app = createApp({
       if (v === 'orders') { loadOrders(); }
     });
 
-    onMounted(() => { loadConfigs(); loadStandards(); loadOrders(); loadPrompt('manual'); loadPrompt('label'); });
+    onMounted(async () => {
+      loadConfigs(); loadStandards(); loadOrders(); loadPrompt('manual'); loadPrompt('label');
+      await loadUpdateStatus();
+      if (updateState.auto_check) {
+        setTimeout(() => checkUpdate(true), 2000);
+      }
+    });
 
     return {
-      NAV, CAT, launched, view, viewTitle, enterWorkbench, enterOrder, onSpotMove, toasts, toast, dismissToast,
-      configs, activeCfg, activate, modelOpen, modelQuery, filteredModels, selectModel, openModel, refreshing, refreshModels,
-      testResults, testCfg, cfgForm, editCfg, saveCfg, delCfg,
+      NAV, CAT, launched, view, viewTitle, dark, toggleTheme, enterWorkbench, enterOrder, onSpotMove, toasts, toast, dismissToast,
+      configs, activeCfg, isDeepSeekTextOnly, activate, modelOpen, modelQuery, filteredModels, selectModel, openModel, refreshing, refreshModels,
+      testResults, testCfg, cfgForm, editCfg, applyDeepSeekPreset, saveCfg, delCfg,
       standards, stdTab, stdQuery, stdList, stdForm, editStd, saveStd, copyStd, delStd,
-      wb, cw, stdOptions, addStandardRow, removeStandardRow, matchedOrder, onOrderInput, onDrop, onPick, rangeInfo, imageCount, fileIcon, fileDesc, fmtSize, runCheck, fmtTime,
+      wb, cw, stdOptions, addStandardRow, removeStandardRow, matchedOrder, onOrderInput, onDrop, onPick, rangeInfo, imageCount, hasImageOnlyFiles,
+      fileIcon, fileDesc, fmtSize, runCheck, abortJob, retryFailedBatches, fmtTime,
       orders, orderQuery, orderDetail, orderTab, activeRoundId, orderRounds, activeRound, baseRound, basePendingIssues, orderEdit, rc,
       loadOrders, openOrder, saveOrderMeta, delOrder, goInitialCheck, onRcDrop, onRcPick, runRecheck, onOrderRoundUpdated, orderCatBadge,
+      pdfDrawer, openPdfPreview, switchPdfFile, stepPdfPage, onPdfImgError,
+      chatDrawer, chatScroll, QUICK_QUESTIONS, openChatDrawer, clearChat, sendChat, onChatContentClick, renderChatMarkdown,
+      emailModal, openEmailModal, rebuildEmail, copyEmailPlain, copyEmailHtml,
+      updateModal, updateState, updateForm, checkUpdate, saveUpdateCfg, applyUpdate,
       promptTab, promptData, savePrompt, resetPrompt,
       history, histQuery, histDetail, loadHistory, openHist, delHist,
     };

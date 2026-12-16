@@ -6,10 +6,75 @@ import time
 import openai
 from openai import OpenAI
 
+import httpx
+
 LLM_TIMEOUT = 600  # 秒：多页视觉核查可能很慢
+BATCH_STALL_TIMEOUT = 45.0  # 秒：单批连续无新数据超时阈值
 FIELDS = ("clause", "requirement_cn", "location", "manual_quote", "gap_analysis", "standard_text")
 LANG_FIELDS = ("location", "type", "original", "suggestion", "reason")
 RECTIFY_FIELDS = ("clause", "prev_status", "prev_gap", "new_location", "new_quote", "diff_analysis")
+
+
+class CheckAbortedError(Exception):
+    """用户主动中止核查任务。"""
+
+
+class BatchStallTimeoutError(Exception):
+    """单批超过指定秒数无新数据返回。"""
+
+
+def is_deepseek_official(cfg: dict | None, model: str = "") -> bool:
+    """判断当前配置/模型是否为 DeepSeek 官方纯文本接口或官方纯文本模型。"""
+    base = ((cfg or {}).get("base_url") or "").strip().lower()
+    m = (model or (cfg or {}).get("model") or "").strip().lower()
+    if "api.deepseek.com" in base:
+        return True
+    if m in ("deepseek-chat", "deepseek-reasoner") or m.startswith("deepseek-chat-") or m.startswith("deepseek-reasoner-"):
+        return True
+    return False
+
+
+def is_reasoner_model(model: str) -> bool:
+    """判断是否为推理模型（如 deepseek-reasoner / r1 / o1 / o3），需过滤 temperature 与 response_format。"""
+    m = (model or "").strip().lower()
+    if not m:
+        return False
+    return (
+        "reasoner" in m
+        or "deepseek-r1" in m
+        or m in ("o1", "o3", "o4-mini")
+        or m.startswith(("o1-", "o3-", "o4-"))
+    )
+
+
+def build_chat_kwargs(cfg: dict, model: str, messages: list, stream: bool = False) -> dict:
+    """构造 OpenAI 兼容请求参数，对 deepseek-reasoner 等推理模型自动省略受限参数。"""
+    kw = {"model": model, "messages": messages, "stream": stream}
+    if not is_reasoner_model(model):
+        kw["temperature"] = 0.1
+    return kw
+
+
+def extract_delta_parts(delta) -> tuple[str, str]:
+    """从流式 delta 对象或 dict 中同时提取 (content, reasoning_content)。"""
+    if delta is None:
+        return "", ""
+    if isinstance(delta, dict):
+        content = delta.get("content") or ""
+        reasoning = delta.get("reasoning_content") or delta.get("reasoning") or ""
+        return str(content), str(reasoning)
+    content = getattr(delta, "content", None) or ""
+    reasoning = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None) or ""
+    if not reasoning:
+        extra = getattr(delta, "model_extra", None) or {}
+        if isinstance(extra, dict):
+            reasoning = extra.get("reasoning_content") or extra.get("reasoning") or ""
+    return str(content), str(reasoning)
+
+
+def extract_message_parts(message) -> tuple[str, str]:
+    """从非流式 message 对象或 dict 中同时提取 (content, reasoning_content)。"""
+    return extract_delta_parts(message)
 
 
 def make_client(cfg, timeout=LLM_TIMEOUT):
@@ -19,8 +84,10 @@ def make_client(cfg, timeout=LLM_TIMEOUT):
 
 def friendly_error(e: Exception) -> str:
     msg = str(e)[:600]
-    if isinstance(e, openai.APITimeoutError):
-        return "请求超时：模型处理时间过长。建议缩小页码范围、减少图片数量后重试。"
+    if isinstance(e, BatchStallTimeoutError):
+        return str(e)
+    if isinstance(e, (openai.APITimeoutError, httpx.ReadTimeout, httpx.TimeoutException)):
+        return "请求超时：模型长时间未返回新数据。建议重试失败批次或缩小页码范围。"
     if isinstance(e, openai.APIConnectionError):
         return "无法连接到 API 服务：请检查 Base URL 是否正确、网络/代理是否正常，本地模型服务是否已启动。"
     if isinstance(e, openai.AuthenticationError):
@@ -28,7 +95,7 @@ def friendly_error(e: Exception) -> str:
     if isinstance(e, openai.PermissionDeniedError):
         return f"无权限访问（403）：该 Key 可能无权使用此模型。原始信息：{msg}"
     if isinstance(e, openai.NotFoundError):
-        return f"地址或模型不存在（404）：Base URL 通常需以 /v1 结尾，并确认模型 ID 正确。原始信息：{msg}"
+        return f"地址或模型不存在（404）：Base URL 通常需以 /v1 结尾（DeepSeek 官方为 https://api.deepseek.com），并确认模型 ID 正确。原始信息：{msg}"
     if isinstance(e, openai.RateLimitError):
         return f"请求过于频繁或额度不足（429），请稍后重试或检查账户余额。原始信息：{msg}"
     if isinstance(e, openai.BadRequestError):
@@ -52,18 +119,75 @@ def test_connection(cfg):
         return {"ok": False, "latency_ms": round((time.perf_counter() - t) * 1000), "message": friendly_error(e)}
 
 
-def chat(cfg, model, system, user_content) -> str:
+def chat_with_reasoning(cfg, model, messages) -> tuple[str, str]:
     client = make_client(cfg)
-    kw = dict(model=model, messages=[{"role": "system", "content": system}, {"role": "user", "content": user_content}])
+    kw = build_chat_kwargs(cfg, model, messages, stream=False)
     try:
-        r = client.chat.completions.create(temperature=0.1, **kw)
+        r = client.chat.completions.create(**kw)
     except openai.BadRequestError as e:
-        if "temperature" not in str(e).lower():  # 部分推理模型不允许设置 temperature
+        if "temperature" not in str(e).lower() and "response_format" not in str(e).lower():
             raise
+        kw.pop("temperature", None)
+        kw.pop("response_format", None)
         r = client.chat.completions.create(**kw)
     if not r.choices:
-        return ""
-    return r.choices[0].message.content or ""
+        return "", ""
+    return extract_message_parts(r.choices[0].message)
+
+
+def chat(cfg, model, system, user_content) -> str:
+    messages = [{"role": "system", "content": system}, {"role": "user", "content": user_content}]
+    content, _ = chat_with_reasoning(cfg, model, messages)
+    return content
+
+
+def chat_stream(cfg, model, messages, stall_timeout: float = BATCH_STALL_TIMEOUT, cancel_event=None):
+    """流式调用 LLM，支持 45 秒无新数据超时判定、reasoning_content 解析与实时中止。"""
+    timeout = httpx.Timeout(connect=20.0, read=float(stall_timeout), write=30.0, pool=10.0)
+    client = OpenAI(
+        base_url=cfg["base_url"].strip().rstrip("/"),
+        api_key=cfg.get("api_key") or "sk-no-key",
+        timeout=timeout,
+        max_retries=0,
+    )
+    kw = build_chat_kwargs(cfg, model, messages, stream=True)
+    try:
+        stream = client.chat.completions.create(**kw)
+    except openai.BadRequestError as e:
+        if "temperature" not in str(e).lower() and "response_format" not in str(e).lower():
+            raise
+        kw.pop("temperature", None)
+        kw.pop("response_format", None)
+        stream = client.chat.completions.create(**kw)
+    except (openai.APITimeoutError, httpx.ReadTimeout, httpx.TimeoutException) as e:
+        raise BatchStallTimeoutError(f"单批连续 {int(stall_timeout)} 秒无响应，已自动判定超时") from e
+
+    last_data_at = time.monotonic()
+    try:
+        for chunk in stream:
+            if cancel_event is not None and cancel_event.is_set():
+                raise CheckAbortedError("用户已中止核查")
+            now_t = time.monotonic()
+            if now_t - last_data_at > stall_timeout:
+                raise BatchStallTimeoutError(f"单批连续 {int(stall_timeout)} 秒无新数据返回，已判定超时")
+            if not getattr(chunk, "choices", None):
+                continue
+            delta = chunk.choices[0].delta
+            content, reasoning = extract_delta_parts(delta)
+            if reasoning:
+                last_data_at = now_t
+                yield {"type": "reasoning", "delta": reasoning}
+            if content:
+                last_data_at = now_t
+                yield {"type": "content", "delta": content}
+    except (openai.APITimeoutError, httpx.ReadTimeout, httpx.TimeoutException) as e:
+        raise BatchStallTimeoutError(f"单批连续 {int(stall_timeout)} 秒无新数据返回，已判定超时") from e
+    finally:
+        try:
+            stream.close()
+        except Exception:
+            pass
+
 
 
 # ---------------- JSON 提取与清洗 ----------------
@@ -147,6 +271,109 @@ def extract_json(text: str):
             if res:
                 return res
     return None
+
+
+_STATUS_RANK = {"FAIL": 1, "NA": 2, "PARTIAL": 3, "PASS": 4}
+_RECTIFY_RANK = {"NOT_FIXED": 1, "PARTIALLY_FIXED": 2, "FIXED": 3}
+
+
+def _clause_key(c: str) -> str:
+    return re.sub(r"\s+", " ", (c or "").strip()).lower()
+
+
+def merge_batch_results(results: list[dict], spellcheck: bool = False, is_recheck: bool = False) -> dict | None:
+    """将多个分批核查的结构化结果合并为单一结果（按条款取最优证据：PASS > PARTIAL > NA > FAIL）。"""
+    valid = [r for r in results if isinstance(r, dict) and isinstance(r.get("items"), list)]
+    if not valid:
+        return None
+    if len(valid) == 1:
+        out = json.loads(json.dumps(valid[0], ensure_ascii=False))
+        if spellcheck and "language_issues" not in out:
+            out["language_issues"] = []
+        if is_recheck and "recheck" not in out:
+            out["recheck"] = {"overall_diff": "模型未返回结构化整改对比摘要，请查看下方全量条款对照。", "rectifications": [], "other_changes": []}
+        return out
+
+    merged_items: dict[str, dict] = {}
+    order: list[str] = []
+    comments: list[str] = []
+    lang_seen: set[tuple[str, str]] = set()
+    lang_issues: list[dict] = []
+    rect_map: dict[str, dict] = {}
+    rect_order: list[str] = []
+    other_changes: list[dict] = []
+    other_seen: set[tuple[str, str]] = set()
+    rc_diffs: list[str] = []
+
+    for idx, res in enumerate(valid, 1):
+        c = _s((res.get("summary") or {}).get("overall_comment"))
+        if c and c not in comments:
+            comments.append(c)
+        for it in res.get("items") or []:
+            key = _clause_key(it.get("clause")) or f"__item_{len(order)}_{idx}"
+            if key not in merged_items:
+                merged_items[key] = dict(it)
+                order.append(key)
+            else:
+                prev = merged_items[key]
+                r_prev = _STATUS_RANK.get(prev.get("status"), 0)
+                r_new = _STATUS_RANK.get(it.get("status"), 0)
+                if r_new > r_prev:
+                    # 保留标准原文（若新条目缺失）
+                    cand = dict(it)
+                    if not cand.get("standard_text") and prev.get("standard_text"):
+                        cand["standard_text"] = prev["standard_text"]
+                    merged_items[key] = cand
+                elif r_new == r_prev and it.get("status") in ("PASS", "PARTIAL"):
+                    # 同等级且都有证据时合并位置信息
+                    if it.get("location") and it["location"] not in (prev.get("location") or "") and it["location"] != "未找到":
+                        prev["location"] = "；".join(filter(None, [prev.get("location"), it["location"]]))
+                    if it.get("manual_quote") and len(it["manual_quote"]) > len(prev.get("manual_quote") or ""):
+                        prev["manual_quote"] = it["manual_quote"]
+
+        for li in (res.get("language_issues") or []):
+            lk = (_s(li.get("location")), _s(li.get("original")))
+            if lk not in lang_seen:
+                lang_seen.add(lk)
+                lang_issues.append(dict(li))
+
+        rc = res.get("recheck")
+        if isinstance(rc, dict):
+            od = _s(rc.get("overall_diff"))
+            if od and od not in rc_diffs:
+                rc_diffs.append(od)
+            for rx in (rc.get("rectifications") or []):
+                rk = _clause_key(rx.get("clause")) or f"__rc_{len(rect_order)}"
+                if rk not in rect_map:
+                    rect_map[rk] = dict(rx)
+                    rect_order.append(rk)
+                elif _RECTIFY_RANK.get(rx.get("rectify_status"), 0) > _RECTIFY_RANK.get(rect_map[rk].get("rectify_status"), 0):
+                    rect_map[rk] = dict(rx)
+            for oc in (rc.get("other_changes") or []):
+                ok = (_s(oc.get("location")), _s(oc.get("description")))
+                if ok not in other_seen:
+                    other_seen.add(ok)
+                    other_changes.append(dict(oc))
+
+    items = [merged_items[k] for k in order]
+    counts = {k.lower(): sum(1 for x in items if x["status"] == k) for k in ("PASS", "PARTIAL", "FAIL", "NA")}
+    out = {
+        "summary": {
+            "total": len(items),
+            **counts,
+            "overall_comment": " ".join(comments[:3]),
+        },
+        "items": items,
+    }
+    if spellcheck or lang_issues:
+        out["language_issues"] = lang_issues
+    if is_recheck or rect_order or other_changes or rc_diffs:
+        out["recheck"] = {
+            "overall_diff": " ".join(rc_diffs[:3]) or "已完成多批次整改复查对比，请查看下方逐条整改结果。",
+            "rectifications": [rect_map[k] for k in rect_order],
+            "other_changes": other_changes,
+        }
+    return out
 
 
 if __name__ == "__main__":  # 简易自检：python -m app.llm

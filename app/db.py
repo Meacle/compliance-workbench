@@ -26,9 +26,19 @@ CREATE TABLE IF NOT EXISTS orders(
 CREATE TABLE IF NOT EXISTS history(
   id INTEGER PRIMARY KEY AUTOINCREMENT, order_no TEXT DEFAULT '', round INTEGER DEFAULT 1, parent_id INTEGER,
   project TEXT, category TEXT, standard_id INTEGER, standard_ids TEXT DEFAULT '[]',
-  standard_name TEXT, standard_content TEXT DEFAULT '', files TEXT, page_ranges TEXT, mode TEXT, model TEXT, config_name TEXT,
-  result TEXT, raw TEXT, fail_count INTEGER DEFAULT 0, partial_count INTEGER DEFAULT 0,
+  standard_name TEXT, standard_content TEXT DEFAULT '', files TEXT, file_refs TEXT DEFAULT '[]',
+  page_ranges TEXT, mode TEXT, model TEXT, config_name TEXT,
+  result TEXT, raw TEXT, reasoning TEXT DEFAULT '', fail_count INTEGER DEFAULT 0, partial_count INTEGER DEFAULT 0,
   total INTEGER DEFAULT 0, duration REAL, created_at TEXT);
+CREATE TABLE IF NOT EXISTS doc_pages(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, history_id INTEGER NOT NULL,
+  file_id TEXT DEFAULT '', file_name TEXT NOT NULL, file_type TEXT DEFAULT 'pdf',
+  page_no INTEGER NOT NULL, text TEXT DEFAULT '', created_at TEXT);
+CREATE INDEX IF NOT EXISTS idx_doc_pages_hid ON doc_pages(history_id, page_no);
+CREATE TABLE IF NOT EXISTS chat_messages(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, history_id INTEGER NOT NULL,
+  role TEXT NOT NULL, content TEXT NOT NULL, reasoning TEXT DEFAULT '', created_at TEXT);
+CREATE INDEX IF NOT EXISTS idx_chat_messages_hid ON chat_messages(history_id, id);
 """
 
 
@@ -78,6 +88,8 @@ def init():
             ("order_no", "TEXT DEFAULT ''"),
             ("round", "INTEGER DEFAULT 1"),
             ("parent_id", "INTEGER"),
+            ("file_refs", "TEXT DEFAULT '[]'"),
+            ("reasoning", "TEXT DEFAULT ''"),
         ):
             if col not in cols:
                 c.execute(f"ALTER TABLE history ADD COLUMN {col} {ddl}")
@@ -109,3 +121,41 @@ def upsert_order(order_no: str, project: str = "", note: str = ""):
     execute("INSERT INTO orders(order_no,project,note,created_at,updated_at) VALUES(?,?,?,?,?)",
             (order_no, project, (note or "").strip(), now(), now()))
     return order_no
+
+
+def save_doc_pages(history_id: int, pages: list[dict]):
+    """按页码缓存核查文档的纯文本，供检查后“询问 AI”使用。"""
+    c = connect()
+    try:
+        c.execute("DELETE FROM doc_pages WHERE history_id=?", (history_id,))
+        ts = now()
+        for p in pages:
+            c.execute(
+                "INSERT INTO doc_pages(history_id,file_id,file_name,file_type,page_no,text,created_at) VALUES(?,?,?,?,?,?,?)",
+                (history_id, p.get("file_id", ""), p.get("file_name", ""), p.get("file_type", "pdf"),
+                 int(p.get("page_no", 1)), p.get("text", ""), ts))
+        c.commit()
+    finally:
+        c.close()
+
+
+def get_doc_pages(history_id: int) -> list[dict]:
+    return query(
+        "SELECT file_id, file_name, file_type, page_no, text FROM doc_pages WHERE history_id=? ORDER BY id ASC",
+        (history_id,))
+
+
+def get_chat_messages(history_id: int) -> list[dict]:
+    return query(
+        "SELECT id, role, content, reasoning, created_at FROM chat_messages WHERE history_id=? ORDER BY id ASC",
+        (history_id,))
+
+
+def add_chat_message(history_id: int, role: str, content: str, reasoning: str = "") -> int:
+    return execute(
+        "INSERT INTO chat_messages(history_id,role,content,reasoning,created_at) VALUES(?,?,?,?,?)",
+        (history_id, role, content, reasoning or "", now()))
+
+
+def clear_chat_messages(history_id: int):
+    execute("DELETE FROM chat_messages WHERE history_id=?", (history_id,))

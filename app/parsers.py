@@ -148,8 +148,69 @@ def file_info(path: Path) -> dict:
     return {"type": kind, "pages": 0, "images": len(imgs)}
 
 
-def build_content(files, vision: bool):
-    """files: [{path, name, range}] -> (OpenAI content parts, 图片张数, {文件名: 页码范围说明})"""
+def render_pdf_page(path: Path, page_no: int, dpi: int = 160) -> bytes:
+    """按需将 PDF 指定页码（1 基）渲染为高清 PNG 字节流，供前端原页预览抽屉使用。"""
+    dpi = max(72, min(int(dpi or 160), 300))
+    with open_pdf(path) as d:
+        if page_no < 1 or page_no > d.page_count:
+            raise ValueError(f"页码 {page_no} 超出范围（该 PDF 共 {d.page_count} 页）")
+        pix = d[page_no - 1].get_pixmap(dpi=dpi, alpha=False)
+        return pix.tobytes("png")
+
+
+def slice_page_batches(pages: list[int], batch_size: int = 5, overlap: int = 1) -> list[list[int]]:
+    """将长页码列表切分为每批 4~6 页的批次，相邻批次保留 1 页重叠防跨页截断。"""
+    if not pages:
+        return []
+    batch_size = max(2, int(batch_size))
+    overlap = max(0, min(int(overlap), batch_size - 1))
+    if len(pages) <= batch_size + 1:
+        return [list(pages)]
+    step = batch_size - overlap
+    batches = []
+    idx = 0
+    n = len(pages)
+    while idx < n:
+        chunk = pages[idx:idx + batch_size]
+        batches.append(chunk)
+        if idx + batch_size >= n:
+            break
+        idx += step
+    return batches
+
+
+def extract_page_cache(files: list[dict]) -> list[dict]:
+    """按页码提取文档纯文本缓存（P.1, P.2...），供检查后“询问 AI”使用。"""
+    cached = []
+    for f in files:
+        path, name, fid = Path(f["path"]), f["name"], f.get("id", "")
+        kind = kind_of(path)
+        if kind == "pdf":
+            with open_pdf(path) as d:
+                total = d.page_count
+                pages = parse_page_range(f.get("range"), total)
+                for p in pages:
+                    t = d[p - 1].get_text().strip()
+                    cached.append({
+                        "file_id": fid, "file_name": name, "file_type": "pdf",
+                        "page_no": p, "text": t or "（本页无可提取文本，可能为扫描页）",
+                    })
+        elif kind == "image":
+            cached.append({
+                "file_id": fid, "file_name": name, "file_type": "image",
+                "page_no": 1, "text": f"（图片文件：{name}，无内嵌文本层）",
+            })
+        else:
+            text, _ = docx_extract(path) if kind == "docx" else xlsx_extract(path)
+            cached.append({
+                "file_id": fid, "file_name": name, "file_type": kind,
+                "page_no": 1, "text": text or "（无可提取文本）",
+            })
+    return cached
+
+
+def build_content(files, vision: bool, on_progress=None):
+    """files: [{path, name, range, pages?}] -> (OpenAI content parts, 图片张数, {文件名: 页码范围说明})"""
     parts, ranges = [], {}
     n_img = 0
 
@@ -162,27 +223,60 @@ def build_content(files, vision: bool):
         add_text(f"【图片 {n_img}】来源：{label}")
         parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
 
+    # 计算总步骤用于进度回报
+    total_units = 0
+    file_pages = []
     for f in files:
-        path, name = Path(f["path"]), f["name"]
+        path = Path(f["path"])
         kind = kind_of(path)
         if kind == "pdf":
             with open_pdf(path) as d:
                 total = d.page_count
-            pages = parse_page_range(f.get("range"), total)
+            pages = f.get("pages") if f.get("pages") is not None else parse_page_range(f.get("range"), total)
+            file_pages.append((kind, total, pages))
+            total_units += len(pages)
+        else:
+            file_pages.append((kind, 1, [1]))
+            total_units += 1
+
+    done_units = 0
+    for f, (kind, total, pages) in zip(files, file_pages):
+        path, name = Path(f["path"]), f["name"]
+        if kind == "pdf":
             ranges[name] = (f.get("range") or "").strip() or f"全部（1-{total}）"
             if vision:
                 add_text(f"##### 文件：{name}（PDF，以下图片按 PDF 物理页码标注）")
-                for p, b64 in pdf_images(path, pages):
-                    add_img(f"{name} 第 {p} 页（PDF 物理页码）", b64)
+                with open_pdf(path) as d:
+                    for p in pages:
+                        done_units += 1
+                        if on_progress:
+                            on_progress(done_units, total_units, f"正在渲染第 {done_units} / {total_units} 页（{name} P.{p}）")
+                        pix = d[p - 1].get_pixmap(dpi=DPI, alpha=False)
+                        img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+                        add_img(f"{name} 第 {p} 页（PDF 物理页码）", to_jpeg_b64(img))
             else:
-                add_text(f"##### 文件：{name}（PDF，按物理页码标注）\n{pdf_text(path, pages)}")
+                text_parts = []
+                with open_pdf(path) as d:
+                    for p in pages:
+                        done_units += 1
+                        if on_progress:
+                            on_progress(done_units, total_units, f"正在提取第 {done_units} / {total_units} 页文本（{name} P.{p}）")
+                        t = d[p - 1].get_text().strip() or "（本页无可提取文本，可能为扫描图片，建议使用视觉识图模式）"
+                        text_parts.append(f"=== 第 {p} 页 ===\n{t}")
+                add_text(f"##### 文件：{name}（PDF，按物理页码标注）\n" + "\n\n".join(text_parts))
         elif kind == "image":
+            done_units += 1
+            if on_progress:
+                on_progress(done_units, total_units, f"正在读取图片 {name}（{done_units}/{total_units}）")
             if vision:
                 with Image.open(path) as im:
                     add_img(f"图片文件 {name}", to_jpeg_b64(im))
             else:
                 add_text(f"##### 文件：{name}（图片文件：纯文本模式下无法读取其内容）")
         else:
+            done_units += 1
+            if on_progress:
+                on_progress(done_units, total_units, f"正在提取文档 {name}（{done_units}/{total_units}）")
             text, imgs = docx_extract(path) if kind == "docx" else xlsx_extract(path)
             add_text(f"##### 文件：{name}\n{text or '（无可提取文本）'}")
             if vision:
@@ -191,3 +285,4 @@ def build_content(files, vision: bool):
                     if b64:
                         add_img(f"{name} 内嵌图片 {i}", b64)
     return parts, n_img, ranges
+

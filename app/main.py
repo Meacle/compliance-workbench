@@ -13,11 +13,11 @@ from urllib.parse import quote
 
 import openai
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import db, llm, parsers, prompts, report
+from . import batch_checker, db, llm, parsers, prompts, report, updater
 
 STATIC_DIR = db.BASE_DIR / "static"
 CATS = {"manual": "说明书", "label": "标签"}
@@ -324,7 +324,9 @@ def _hist_out(r):
     r = dict(r)
     r["result"] = json.loads(r["result"]) if r.get("result") else None
     r["files"] = json.loads(r["files"] or "[]")
+    r["file_refs"] = json.loads(r.get("file_refs") or "[]")
     r["page_ranges"] = json.loads(r["page_ranges"] or "{}")
+    r["reasoning"] = r.get("reasoning") or ""
     sids = json.loads(r.get("standard_ids") or "[]")
     if not sids and r.get("standard_id"):
         sids = [r["standard_id"]]
@@ -341,9 +343,7 @@ def _hist_out(r):
     return r
 
 
-@app.post("/api/check")
-def run_check(body: CheckIn):
-    """同步函数：FastAPI 会放到线程池执行，长时间 LLM 调用不阻塞其他请求。"""
+def _prepare_check_context(body: CheckIn):
     _check_cat(body.category)
     order_no = (body.order_no or "").strip()
     if not order_no:
@@ -363,6 +363,13 @@ def run_check(body: CheckIn):
     if not body.files:
         raise HTTPException(400, "请先上传待核查文件")
 
+    vision = body.mode != "text"
+    if vision and llm.is_deepseek_official(cfg, cfg["model"]):
+        raise HTTPException(
+            400,
+            "当前选用的是 DeepSeek 官方纯文本模型（不支持图片输入），请先切换为【纯文本】模式后再核查；若文件为纯图片或扫描件，请改用支持视觉的模型。",
+        )
+
     prev = None
     if body.parent_id is not None:
         prev = _get_hist(body.parent_id)
@@ -376,19 +383,59 @@ def run_check(body: CheckIn):
                    (order_no, body.category))
     round_no = (max_r["r"] if max_r else 0) + 1
 
-    vision = body.mode != "text"
-    files = [{"path": _upload_path(f.id), "name": _upload_path(f.id).name, "range": f.range} for f in body.files]
+    files = []
+    file_refs = []
+    ranges = {}
+    for f in body.files:
+        p = _upload_path(f.id)
+        info = parsers.file_info(p)
+        if info["type"] == "pdf":
+            try:
+                parsers.parse_page_range(f.range, info["pages"])
+            except ValueError as e:
+                raise HTTPException(400, str(e))
+            ranges[p.name] = (f.range or "").strip() or f"全部（1-{info['pages']}）"
+        files.append({"id": f.id, "path": p, "name": p.name, "range": f.range})
+        file_refs.append({"id": f.id, "name": p.name, "type": info["type"], "pages": info["pages"]})
+
+    prev_block = ("\n\n" + _build_prev_context(prev)) if prev else ""
+    multi_hint = ("\n（注意：本次同时依据多个标准进行核查，请在每个条目的 clause 字段前注明所属标准号，例如“20957-1 5.16 j)”或“20957-6 6.1 a)”，以便清晰区分。）"
+                  if len(stds) > 1 else "")
+    sys_prompt = db.get_prompt(body.category)
+    if prev:
+        sys_prompt += prompts.RECHECK_ADDON
+    if body.spellcheck:
+        sys_prompt += prompts.SPELLCHECK_ADDON
+
+    proj = body.project.strip() or (prev.get("project") if prev else "")
+    try:
+        page_cache = parsers.extract_page_cache(files)
+    except Exception:
+        page_cache = []
+
+    return {
+        "order_no": order_no, "round_no": round_no, "prev": prev, "project": proj,
+        "cfg": cfg, "sids": sids, "stds": stds, "std_name": std_name, "std_content": std_content,
+        "vision": vision, "files": files, "file_refs": file_refs, "ranges": ranges,
+        "prev_block": prev_block, "multi_hint": multi_hint, "sys_prompt": sys_prompt,
+        "page_cache": page_cache,
+    }
+
+
+@app.post("/api/check")
+def run_check(body: CheckIn):
+    """同步核查接口（向后兼容 V1）。"""
+    ctx = _prepare_check_context(body)
+    files, vision, cfg = ctx["files"], ctx["vision"], ctx["cfg"]
+    prev = ctx["prev"]
 
     try:
         parts, n_img, ranges = parsers.build_content(files, vision)
     except ValueError as e:
         raise HTTPException(400, str(e))
 
-    prev_block = ("\n\n" + _build_prev_context(prev)) if prev else ""
-    multi_hint = ("\n（注意：本次同时依据多个标准进行核查，请在每个条目的 clause 字段前注明所属标准号，例如“20957-1 5.16 j)”或“20957-6 6.1 a)”，以便清晰区分。）"
-                  if len(stds) > 1 else "")
-    header = (f"# 依据标准：{std_name}{multi_hint}\n\n## 标准条款原文（唯一核查依据）\n{std_content}{prev_block}\n\n"
-              f"# {'客户整改后的新版' if prev else '待核查'}文件（{CATS[body.category]}，单号：{order_no}，第 {round_no} 轮）\n"
+    header = (f"# 依据标准：{ctx['std_name']}{ctx['multi_hint']}\n\n## 标准条款原文（唯一核查依据）\n{ctx['std_content']}{ctx['prev_block']}\n\n"
+              f"# {'客户整改后的新版' if prev else '待核查'}文件（{CATS[body.category]}，单号：{ctx['order_no']}，第 {ctx['round_no']} 轮）\n"
               f"共 {len(files)} 个文件：{'、'.join(f['name'] for f in files)}。" + (f"共发送图片 {n_img} 张。" if vision else ""))
     extra = []
     if prev:
@@ -401,14 +448,11 @@ def run_check(body: CheckIn):
     else:
         content = "\n\n".join([header] + [p["text"] for p in parts] + [tail])
 
-    sys_prompt = db.get_prompt(body.category)
-    if prev:
-        sys_prompt += prompts.RECHECK_ADDON
-    if body.spellcheck:
-        sys_prompt += prompts.SPELLCHECK_ADDON
     t0 = time.time()
     try:
-        raw = llm.chat(cfg, cfg["model"], sys_prompt, content)
+        raw, reasoning = llm.chat_with_reasoning(
+            cfg, cfg["model"], [{"role": "system", "content": ctx["sys_prompt"]}, {"role": "user", "content": content}]
+        )
     except openai.OpenAIError as e:
         raise HTTPException(502, llm.friendly_error(e))
     if not raw.strip():
@@ -419,17 +463,82 @@ def run_check(body: CheckIn):
     if result and prev and "recheck" not in result:
         result["recheck"] = {"overall_diff": "模型未返回结构化整改对比摘要，请查看下方全量条款对照。", "rectifications": [], "other_changes": []}
     s = result["summary"] if result else {}
-    proj = body.project.strip() or (prev.get("project") if prev else "")
     hid = db.execute(
-        """INSERT INTO history(order_no,round,parent_id,project,category,standard_id,standard_ids,standard_name,standard_content,files,page_ranges,mode,model,config_name,
-           result,raw,fail_count,partial_count,total,duration,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-        (order_no, round_no, prev["id"] if prev else None, proj, body.category, stds[0]["id"],
-         json.dumps(sids), std_name, std_content,
-         json.dumps([f["name"] for f in files], ensure_ascii=False), json.dumps(ranges, ensure_ascii=False),
+        """INSERT INTO history(order_no,round,parent_id,project,category,standard_id,standard_ids,standard_name,standard_content,
+           files,file_refs,page_ranges,mode,model,config_name,result,raw,reasoning,fail_count,partial_count,total,duration,created_at)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (ctx["order_no"], ctx["round_no"], prev["id"] if prev else None, ctx["project"], body.category, ctx["stds"][0]["id"],
+         json.dumps(ctx["sids"]), ctx["std_name"], ctx["std_content"],
+         json.dumps([f["name"] for f in files], ensure_ascii=False),
+         json.dumps(ctx["file_refs"], ensure_ascii=False),
+         json.dumps(ranges, ensure_ascii=False),
          "vision" if vision else "text", cfg["model"], cfg["name"],
-         json.dumps(result, ensure_ascii=False) if result else None, raw,
+         json.dumps(result, ensure_ascii=False) if result else None, raw, reasoning,
          s.get("fail", 0), s.get("partial", 0), s.get("total", 0), round(time.time() - t0, 1), db.now()))
+    if ctx["page_cache"]:
+        db.save_doc_pages(hid, ctx["page_cache"])
     return _hist_out(db.one("SELECT * FROM history WHERE id=?", (hid,)))
+
+
+@app.post("/api/check/stream")
+def run_check_stream(body: CheckIn):
+    """V2 SSE 流式分批核查接口：实时逐页进度、心跳防超时、中止与断点重试。"""
+    ctx = _prepare_check_context(body)
+    try:
+        batches = batch_checker.build_batches(ctx["files"])
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    job = batch_checker.CheckJob(
+        job_id=uuid.uuid4().hex,
+        category=body.category,
+        order_no=ctx["order_no"],
+        round_no=ctx["round_no"],
+        parent_id=ctx["prev"]["id"] if ctx["prev"] else None,
+        project=ctx["project"],
+        sids=ctx["sids"],
+        std_id=ctx["stds"][0]["id"],
+        std_name=ctx["std_name"],
+        std_content=ctx["std_content"],
+        files=ctx["files"],
+        file_refs=ctx["file_refs"],
+        ranges=ctx["ranges"],
+        vision=ctx["vision"],
+        spellcheck=bool(body.spellcheck),
+        cfg=ctx["cfg"],
+        model=ctx["cfg"]["model"],
+        sys_prompt=ctx["sys_prompt"],
+        prev_block=ctx["prev_block"],
+        multi_hint=ctx["multi_hint"],
+        page_cache=ctx["page_cache"],
+        batches=batches,
+    )
+    batch_checker.register_job(job)
+    return StreamingResponse(
+        batch_checker.run_job_stream(job, _hist_out, only_failed=False),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.post("/api/check/{job_id}/abort")
+def abort_check_job(job_id: str):
+    job = batch_checker.get_job(job_id)
+    if not job:
+        raise HTTPException(404, "核查任务不存在或已结束")
+    job.cancel_event.set()
+    return {"ok": True, "job_id": job_id}
+
+
+@app.post("/api/check/{job_id}/retry")
+def retry_check_job(job_id: str):
+    job = batch_checker.get_job(job_id)
+    if not job:
+        raise HTTPException(404, "核查任务已过期，请重新发起核查")
+    return StreamingResponse(
+        batch_checker.run_job_stream(job, _hist_out, only_failed=True),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 # ---------------- 单号管理 ----------------
@@ -524,6 +633,8 @@ def get_history(hid: int):
 
 @app.delete("/api/history/{hid}")
 def delete_history(hid: int):
+    db.execute("DELETE FROM doc_pages WHERE history_id=?", (hid,))
+    db.execute("DELETE FROM chat_messages WHERE history_id=?", (hid,))
     db.execute("DELETE FROM history WHERE id=?", (hid,))
     return {"ok": True}
 
@@ -562,6 +673,187 @@ def export_history(hid: int):
     fname = quote(report.report_filename(rec))
     return Response(data, media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                     headers={"Content-Disposition": f"attachment; filename=report.docx; filename*=UTF-8''{fname}"})
+
+
+# ---------------- 模块 3：检查后“询问 AI”文档对话助手 ----------------
+
+CHAT_SYSTEM_PROMPT = """你是一名严谨的轻工产品合规检测文档问答助手。
+规则（必须严格遵守）：
+1. 只能依据下方【已缓存的文档原文】回答用户问题，严禁凭记忆补充、猜测或编造任何数值、参数或结论。
+2. 回答中提取出的每一条信息、数值、警示语或事实，都必须紧跟页码溯源标签 `[P.X]`（例如 `最大载重为 120 kg [P.5]` 或 `轮胎气压 45-65 PSI [P.12]`）。如果信息跨页，标注多个标签如 `[P.5][P.6]`。
+3. 如果文档中确实没有提到用户询问的内容，请直接回答“文档中未提及”，严禁编造。
+4. 回答简洁、准确、条理清晰，优先列出原文数值与关键句。"""
+
+
+class ChatIn(BaseModel):
+    question: str
+
+
+def _build_doc_context_text(pages: list[dict], max_chars: int = 120000) -> str:
+    blocks = []
+    used = 0
+    for p in pages:
+        blk = f"--- [P.{p['page_no']}] ({p['file_name']}) ---\n{p['text']}"
+        if used + len(blk) > max_chars:
+            blocks.append("...（后续页面超出上下文上限已截断）")
+            break
+        blocks.append(blk)
+        used += len(blk)
+    return "\n\n".join(blocks)
+
+
+@app.get("/api/history/{hid}/chat")
+def get_history_chat(hid: int):
+    rec = _get_hist(hid)
+    pages = db.get_doc_pages(hid)
+    return {
+        "messages": db.get_chat_messages(hid),
+        "page_count": len(pages),
+        "files": rec.get("file_refs") or [],
+    }
+
+
+@app.delete("/api/history/{hid}/chat")
+def clear_history_chat(hid: int):
+    _get_hist(hid)
+    db.clear_chat_messages(hid)
+    return {"ok": True}
+
+
+@app.post("/api/history/{hid}/chat")
+def ask_history_chat(hid: int, body: ChatIn):
+    rec = _get_hist(hid)
+    question = (body.question or "").strip()
+    if not question:
+        raise HTTPException(400, "请输入您想咨询的问题")
+    cfg = db.one("SELECT * FROM api_configs WHERE is_active=1")
+    if not cfg or not cfg.get("model"):
+        raise HTTPException(400, "请先在【API 设置】中配置接口并选择模型")
+
+    pages = db.get_doc_pages(hid)
+    if not pages:
+        raise HTTPException(400, "该历史记录暂无缓存的文档页面文本（V1 旧记录或纯图片记录），请重新核查后使用文档问答。")
+
+    doc_text = _build_doc_context_text(pages)
+    prev_msgs = db.get_chat_messages(hid)[-12:]
+    messages = [
+        {"role": "system", "content": CHAT_SYSTEM_PROMPT + f"\n\n【文档信息】单号：{rec.get('order_no') or '-'}，依据标准：{rec.get('standard_name') or '-'}\n\n【已缓存的文档原文】\n{doc_text}"},
+    ]
+    for m in prev_msgs:
+        if m["role"] in ("user", "assistant"):
+            messages.append({"role": m["role"], "content": m["content"]})
+    messages.append({"role": "user", "content": question})
+
+    db.add_chat_message(hid, "user", question)
+
+    def _gen():
+        content_buf = []
+        reasoning_buf = []
+        try:
+            for ev in llm.chat_stream(cfg, cfg["model"], messages, stall_timeout=llm.BATCH_STALL_TIMEOUT):
+                if ev["type"] == "reasoning":
+                    reasoning_buf.append(ev["delta"])
+                    yield batch_checker.sse_format("reasoning", {"delta": ev["delta"]})
+                else:
+                    content_buf.append(ev["delta"])
+                    yield batch_checker.sse_format("delta", {"delta": ev["delta"]})
+            full_content = "".join(content_buf).strip() or "（模型未返回内容）"
+            full_reasoning = "".join(reasoning_buf)
+            msg_id = db.add_chat_message(hid, "assistant", full_content, full_reasoning)
+            yield batch_checker.sse_format("done", {
+                "id": msg_id, "role": "assistant", "content": full_content,
+                "reasoning": full_reasoning, "created_at": db.now(),
+            })
+        except Exception as e:
+            err = llm.friendly_error(e)
+            yield batch_checker.sse_format("error", {"error": err})
+
+    return StreamingResponse(
+        _gen(), media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+# ---------------- 模块 4：PDF 原页按需高清渲染 ----------------
+
+@app.get("/api/files/{fid}/page/{page_no}")
+def render_uploaded_pdf_page(fid: str, page_no: int, dpi: int = 160):
+    path = _upload_path(fid)
+    if parsers.kind_of(path) != "pdf":
+        raise HTTPException(400, "该文件不是 PDF，无法按页渲染")
+    try:
+        png = parsers.render_pdf_page(path, page_no, dpi=dpi)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return Response(png, media_type="image/png", headers={"Cache-Control": "private, max-age=300"})
+
+
+@app.get("/api/history/{hid}/page/{page_no}")
+def render_history_pdf_page(hid: int, page_no: int, file_id: str = "", file_name: str = "", dpi: int = 160):
+    rec = _get_hist(hid)
+    refs = rec.get("file_refs") or []
+    pdfs = [r for r in refs if r.get("type") == "pdf" and r.get("id")]
+    if not pdfs:
+        raise HTTPException(404, "该核查记录未关联可预览的 PDF 原文件（可能为旧版记录或原文件已过期）")
+    target = None
+    if file_id:
+        target = next((r for r in pdfs if r["id"] == file_id), None)
+    if not target and file_name:
+        target = next((r for r in pdfs if r["name"] == file_name), None)
+    if not target:
+        target = pdfs[0]
+    path = _upload_path(target["id"])
+    try:
+        png = parsers.render_pdf_page(path, page_no, dpi=dpi)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return Response(png, media_type="image/png", headers={"Cache-Control": "private, max-age=300"})
+
+
+# ---------------- 模块 6：健康检查与 GitHub 零 Git 热更新 ----------------
+
+class UpdateConfigIn(BaseModel):
+    repo: str = ""
+    branch: str = ""
+    auto_check: bool | None = None
+
+
+@app.get("/api/health")
+def health():
+    return {"ok": True, "version": updater.get_version()}
+
+
+@app.get("/api/update/status")
+def update_status():
+    return updater.get_status()
+
+
+@app.post("/api/update/check")
+def update_check():
+    return updater.check_update()
+
+
+@app.put("/api/update/config")
+def update_config(body: UpdateConfigIn):
+    payload = {}
+    if body.repo:
+        payload["repo"] = body.repo
+    if body.branch:
+        payload["branch"] = body.branch
+    if body.auto_check is not None:
+        payload["auto_check"] = body.auto_check
+    try:
+        return updater.save_config(payload)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/update/apply")
+def update_apply():
+    try:
+        return updater.apply_update()
+    except Exception as e:
+        raise HTTPException(502, f"热更新失败：{e}")
 
 
 # ---------------- 前端 ----------------

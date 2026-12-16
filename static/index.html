@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>轻工产品合规核查工作台</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%2318181b'/><text x='16' y='22' font-size='17' font-family='sans-serif' font-weight='600' fill='%23ffffff' text-anchor='middle'>合</text></svg>">
 <script src="/static/vendor/tailwind.js"></script>
 <script src="/static/vendor/vue.global.prod.js"></script>
 <script src="/static/vendor/marked.min.js"></script>
@@ -154,6 +155,83 @@
   .live-dot { animation: livePulse 2s ease-in-out infinite; }
   @keyframes livePulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .4; transform: scale(0.85); } }
 
+  /* V2: GPU-composited progress bar, drawers & interactive page chips */
+  .progress-track { position: relative; height: 6px; border-radius: 9999px; background: #e4e4e7; overflow: hidden; }
+  .progress-fill {
+    position: absolute; inset: 0; border-radius: 9999px; background: #18181b;
+    transform-origin: left center; transition: transform .32s var(--ease-expo);
+  }
+  .page-chip {
+    display: inline-flex; align-items: center; gap: 2px;
+    padding: 1px 6px; margin: 0 2px; border-radius: 4px;
+    font-family: "JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
+    font-size: 11px; font-weight: 500; line-height: 1.35;
+    background: #eef2ff; color: #1e40af; border: 1px solid #c7d2fe;
+    cursor: pointer; vertical-align: baseline;
+    transition: background-color .14s ease, border-color .14s ease, transform .14s var(--ease-expo);
+  }
+  .page-chip:hover { background: #dbeafe; border-color: #93c5fd; }
+  .page-chip:active { transform: scale(0.96); }
+
+  .drawer-enter-active, .drawer-leave-active { transition: opacity .24s var(--ease-expo); }
+  .drawer-enter-from, .drawer-leave-to { opacity: 0; }
+  .drawer-enter-active .drawer-panel { transition: transform .3s var(--ease-expo); }
+  .drawer-leave-active .drawer-panel { transition: transform .2s ease; }
+  .drawer-enter-from .drawer-panel, .drawer-leave-to .drawer-panel { transform: translateX(100%); }
+
+  .row-partial { background-color: rgba(254, 243, 199, 0.35); }
+  .row-fail { background-color: rgba(254, 226, 226, 0.45); }
+
+  /* Precision Lab Dark Theme */
+  html.dark { color-scheme: dark; }
+  html.dark body { background: #0e0f11; color: #e4e4e7; }
+  html.dark .bg-\[\#f6f6f4\], html.dark .bg-\[\#f6f6f4\]\/90 { background-color: #0e0f11 !important; }
+  html.dark .bg-\[\#fbfbfa\] { background-color: #131417 !important; }
+  html.dark .bg-\[\#ecece8\] { background-color: #1c1d22 !important; }
+  html.dark .bg-white, html.dark .panel { background-color: #16171b !important; }
+  html.dark .bg-zinc-50, html.dark .bg-zinc-50\/50, html.dark .bg-zinc-50\/70, html.dark .bg-zinc-50\/80 { background-color: #1c1d22 !important; }
+  html.dark .bg-zinc-100, html.dark .bg-zinc-100\/70, html.dark .bg-zinc-200\/75 { background-color: #23252c !important; }
+  html.dark .border-zinc-200, html.dark .border-zinc-200\/90, html.dark .border-zinc-200\/80, html.dark .border-zinc-100, html.dark .border-zinc-300 { border-color: rgba(255, 255, 255, 0.09) !important; }
+  html.dark .divide-zinc-100 > :not([hidden]) ~ :not([hidden]), html.dark .divide-zinc-200 > :not([hidden]) ~ :not([hidden]) { border-color: rgba(255, 255, 255, 0.07) !important; }
+  html.dark .text-zinc-950, html.dark .text-zinc-900, html.dark .text-zinc-800 { color: #f4f4f5 !important; }
+  html.dark .text-zinc-700, html.dark .text-zinc-600 { color: #a1a1aa !important; }
+  html.dark .text-zinc-500, html.dark .text-zinc-400 { color: #71717a !important; }
+  html.dark .hover\:bg-zinc-50:hover, html.dark .hover\:bg-zinc-50\/70:hover, html.dark .hover\:bg-zinc-100:hover, html.dark .hover\:bg-zinc-100\/80:hover { background-color: #22242a !important; }
+  html.dark .btn-primary { background: #f4f4f5; color: #111215; border-color: #f4f4f5; }
+  html.dark .btn-primary:hover:not(:disabled) { background: #e4e4e7; border-color: #e4e4e7; }
+  html.dark .btn-ghost { background: #1c1d22; border-color: rgba(255,255,255,0.12); color: #d4d4d8; }
+  html.dark .btn-ghost:hover:not(:disabled) { background: #262830; border-color: rgba(255,255,255,0.2); color: #fff; }
+  html.dark .btn-danger { background: rgba(185,28,28,0.12); border-color: rgba(248,113,113,0.3); color: #fca5a5; }
+  html.dark .btn-danger:hover:not(:disabled) { background: rgba(185,28,28,0.22); }
+  html.dark .inp { background: #111215; border-color: rgba(255,255,255,0.12); color: #f4f4f5; }
+  html.dark .inp:hover { border-color: rgba(255,255,255,0.22); }
+  html.dark .inp:focus { border-color: #a1a1aa; box-shadow: 0 0 0 2px rgba(255,255,255,0.08); }
+  html.dark .seg-wrap { background: #111215; border-color: rgba(255,255,255,0.09); }
+  html.dark .seg-btn-on { background: #262830; color: #f4f4f5; }
+  html.dark .seg-btn-off { color: #71717a; }
+  html.dark .seg-btn-off:hover { color: #d4d4d8; }
+  html.dark .switch { background: #3f3f46; }
+  html.dark input:checked + .switch { background: #e4e4e7; }
+  html.dark input:checked + .switch::after { background: #111215; }
+  html.dark .progress-track { background: #27272a; }
+  html.dark .progress-fill { background: #f4f4f5; }
+  html.dark .nav-indicator, html.dark .dark-bar-primary { background-color: #f4f4f5 !important; }
+  html.dark .page-chip { background: rgba(59,130,246,0.16); color: #93c5fd; border-color: rgba(96,165,250,0.35); }
+  html.dark .page-chip:hover { background: rgba(59,130,246,0.26); }
+  html.dark .row-partial { background-color: rgba(245, 158, 11, 0.08); }
+  html.dark .row-fail { background-color: rgba(239, 68, 68, 0.1); }
+  html.dark .dark-badge-pass { background: rgba(16,185,129,0.14) !important; color: #6ee7b7 !important; border-color: rgba(16,185,129,0.28) !important; }
+  html.dark .dark-badge-partial { background: rgba(245,158,11,0.14) !important; color: #fcd34d !important; border-color: rgba(245,158,11,0.28) !important; }
+  html.dark .dark-badge-fail { background: rgba(239,68,68,0.15) !important; color: #fca5a5 !important; border-color: rgba(239,68,68,0.3) !important; }
+  html.dark .dark-badge-na { background: rgba(161,161,170,0.12) !important; color: #a1a1aa !important; border-color: rgba(161,161,170,0.22) !important; }
+  html.dark .skel { background: #23252c; }
+  html.dark .skel::after { background: linear-gradient(90deg, transparent 0%, rgba(255,255,255,.07) 50%, transparent 100%); }
+  html.dark .md h1, html.dark .md h2, html.dark .md h3 { color: #f4f4f5; }
+  html.dark .md td, html.dark .md th { border-color: rgba(255,255,255,0.1); }
+  html.dark .md th, html.dark .md pre { background: #1c1d22; border-color: rgba(255,255,255,0.1); }
+  html.dark ::-webkit-scrollbar-thumb { background: #3f3f46; }
+  html.dark ::-webkit-scrollbar-thumb:hover { background: #52525b; }
+
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {
       animation-duration: .01ms !important;
@@ -197,7 +275,16 @@
           <span>归档单号 <b class="text-zinc-800">{{ orders.length }}</b> 个</span>
           <span class="font-mono text-zinc-700 truncate max-w-[200px]">{{ (activeCfg && activeCfg.model) || '未选择模型' }}</span>
         </div>
-        <button class="btn btn-ghost text-xs" @click="enterWorkbench('settings')">接口配置</button>
+        <div class="flex items-center gap-2">
+          <button class="btn btn-ghost !py-1 !px-2.5 text-xs font-mono relative" @click="updateModal = true" title="检查更新与版本日志">
+            <span>v{{ updateState.current_version }}</span>
+            <span v-if="updateState.has_update" class="w-2 h-2 rounded-full bg-red-500 live-dot"></span>
+          </button>
+          <button class="btn btn-ghost !p-1.5 text-xs" @click="toggleTheme" :title="dark ? '切换亮色主题' : '切换暗色主题'">
+            <ui-icon :name="dark ? 'sun' : 'moon'" cls="w-3.5 h-3.5"></ui-icon>
+          </button>
+          <button class="btn btn-ghost text-xs" @click="enterWorkbench('settings')">接口配置</button>
+        </div>
       </div>
     </header>
 
@@ -382,6 +469,15 @@
           <ui-icon name="refresh" :cls="'w-3.5 h-3.5 ' + (refreshing ? 'animate-spin' : '')"></ui-icon>
           <span>{{ refreshing ? '获取中' : '刷新模型' }}</span>
         </button>
+
+        <button class="btn btn-ghost !py-1 !px-2 text-xs font-mono relative" @click="updateModal = true" title="检查更新 / 热更新">
+          <span>v{{ updateState.current_version }}</span>
+          <span v-if="updateState.has_update" class="w-2 h-2 rounded-full bg-red-500 live-dot"></span>
+        </button>
+
+        <button class="btn btn-ghost !p-1.5 text-xs" @click="toggleTheme" :title="dark ? '切换亮色主题' : '切换暗色主题'">
+          <ui-icon :name="dark ? 'sun' : 'moon'" cls="w-3.5 h-3.5"></ui-icon>
+        </button>
       </div>
     </header>
 
@@ -486,6 +582,18 @@
                 </template>
                 <template v-else>仅提取文档文字，适用于不支持图像的模型；扫描页无法读取。</template>
               </p>
+              <!-- DeepSeek 官方纯文本防呆守卫 -->
+              <div v-if="isDeepSeekTextOnly && cw.mode === 'vision'" class="mt-2 rounded-md border border-amber-300/80 bg-amber-50/80 p-2.5 text-[11px] text-amber-900 space-y-1.5">
+                <div class="flex items-start gap-1.5">
+                  <ui-icon name="alert-triangle" cls="w-3.5 h-3.5 text-amber-600 mt-0.5"></ui-icon>
+                  <span class="leading-relaxed">当前为 DeepSeek 官方纯文本模型，不支持视觉识图（发送图片会触发 400 报错）。</span>
+                </div>
+                <div v-if="hasImageOnlyFiles(cw)" class="text-red-700 font-medium">检测到纯图片文件：请改用支持视觉的模型（如 gpt-4o / gemini-2.5-pro / qwen-vl）。</div>
+                <button v-else class="btn btn-ghost !py-1 !px-2 text-[11px]" @click="cw.mode = 'text'">一键切换为纯文本模式</button>
+              </div>
+              <div v-else-if="isDeepSeekTextOnly && hasImageOnlyFiles(cw)" class="mt-2 rounded-md border border-red-200 bg-red-50/70 p-2 text-[11px] text-red-700 leading-relaxed">
+                当前上传了纯图片文件，纯文本模式无法识别图片内容，建议切换为支持视觉的多模态模型。
+              </div>
             </div>
 
             <label class="flex items-center justify-between gap-3 py-2.5 px-3 rounded-md border border-zinc-200 hover:bg-zinc-50/70 cursor-pointer select-none">
@@ -508,29 +616,62 @@
           </section>
         </div>
 
-        <!-- 骨架屏加载态（匹配最终结果形态） -->
-        <section v-if="cw.loading" class="panel p-5 space-y-5 reveal-in">
+        <!-- V2 实时 SSE 进度条 + 批次状态 + 中止/失败批次重试 -->
+        <section v-if="cw.loading || (cw.batches.length && cw.failedBatches.length)" class="panel p-5 space-y-4 reveal-in">
           <div class="flex flex-wrap items-center justify-between gap-3">
-            <div class="flex items-center gap-2.5">
-              <span class="w-2 h-2 rounded-full bg-zinc-900 live-dot"></span>
-              <span class="text-sm font-semibold text-zinc-900">正在逐页核查标准条款，请稍候</span>
+            <div class="flex items-center gap-2.5 min-w-0">
+              <span v-if="cw.loading" class="w-2 h-2 rounded-full bg-zinc-900 dark-bar-primary live-dot"></span>
+              <ui-icon v-else name="alert-triangle" cls="w-4 h-4 text-red-600"></ui-icon>
+              <span class="text-sm font-semibold text-zinc-900 truncate">{{ cw.progressStage || '正在逐页核查标准条款…' }}</span>
             </div>
-            <span class="text-xs text-zinc-500 num">已用时 {{ fmtTime(cw.elapsed) }}<span v-if="cw.mode === 'vision'"> · {{ imageCount(cw) }} 张图像</span></span>
-          </div>
-          <div class="grid grid-cols-5 border border-zinc-200 rounded-lg overflow-hidden divide-x divide-zinc-200">
-            <div v-for="n in 5" :key="n" class="p-3.5 space-y-2"><div class="skel h-3 w-12"></div><div class="skel h-6 w-10"></div></div>
-          </div>
-          <div class="skel h-10 w-full"></div>
-          <div class="border border-zinc-200 rounded-lg divide-y divide-zinc-100">
-            <div v-for="n in 5" :key="n" class="p-3 grid grid-cols-12 gap-3 items-center">
-              <div class="skel h-3.5 col-span-1"></div>
-              <div class="skel h-3.5 col-span-2"></div>
-              <div class="skel h-3.5 col-span-3"></div>
-              <div class="skel h-5 col-span-1"></div>
-              <div class="skel h-3.5 col-span-3"></div>
-              <div class="skel h-6 col-span-2"></div>
+            <div class="flex items-center gap-2.5 shrink-0">
+              <span class="text-xs text-zinc-500 num">{{ cw.progressPct }}% · 已用时 {{ fmtTime(cw.elapsed) }}</span>
+              <button v-if="cw.loading" class="btn btn-danger !py-1 !px-2.5 text-xs" :disabled="cw.aborting" @click="abortJob(cw)">
+                <ui-icon name="square" cls="w-3 h-3"></ui-icon>
+                <span>{{ cw.aborting ? '中止中…' : '立即中止' }}</span>
+              </button>
+              <button v-if="!cw.loading && cw.failedBatches.length" class="btn btn-primary !py-1 !px-3 text-xs" @click="retryFailedBatches(cw, false)">
+                <ui-icon name="refresh" cls="w-3.5 h-3.5"></ui-icon>
+                <span>仅重试失败批次（{{ cw.failedBatches.length }}）</span>
+              </button>
             </div>
           </div>
+
+          <div class="progress-track">
+            <div class="progress-fill" :style="{ transform: `scaleX(${Math.max(0.02, cw.progressPct / 100)})` }"></div>
+          </div>
+
+          <!-- 批次检查点状态条 -->
+          <div v-if="cw.batches.length" class="flex flex-wrap gap-2">
+            <div v-for="b in cw.batches" :key="b.index"
+                 class="px-2.5 py-1 rounded border text-xs flex items-center gap-1.5 num"
+                 :class="b.status === 'done' ? 'bg-emerald-50 border-emerald-200 text-emerald-800 dark-badge-pass'
+                        : b.status === 'running' ? 'bg-zinc-900 border-zinc-900 text-white'
+                        : b.status === 'error' ? 'bg-red-50 border-red-200 text-red-700 dark-badge-fail'
+                        : b.status === 'aborted' ? 'bg-amber-50 border-amber-200 text-amber-800 dark-badge-partial'
+                        : 'bg-zinc-50 border-zinc-200 text-zinc-500'">
+              <span class="font-medium">批次 {{ b.index + 1 }}</span>
+              <span class="opacity-80">{{ b.label }}</span>
+              <span v-if="b.status === 'done'" class="font-mono opacity-75">· 完成</span>
+              <span v-else-if="b.status === 'running'" class="font-mono opacity-85">· 处理中</span>
+              <span v-else-if="b.status === 'error'" class="font-mono">· 失败</span>
+              <span v-else-if="b.status === 'aborted'" class="font-mono">· 已中止</span>
+            </div>
+          </div>
+
+          <!-- 失败批次明细 -->
+          <div v-if="cw.batches.some(b => b.status === 'error')" class="space-y-1">
+            <div v-for="b in cw.batches.filter(x => x.status === 'error')" :key="'err-' + b.index"
+                 class="text-xs text-red-700 bg-red-50/70 border border-red-200 rounded px-3 py-1.5">
+              <b>批次 {{ b.index + 1 }}（{{ b.label }}）</b>：{{ b.error }}
+            </div>
+          </div>
+
+          <!-- 推理模型实时思考过程（可折叠） -->
+          <details v-if="cw.reasoningTail" class="rounded-md border border-zinc-200 bg-zinc-50/70 px-3 py-2 text-xs">
+            <summary class="cursor-pointer font-medium text-zinc-700 select-none">推理模型思考过程（已思考 {{ cw.reasoningChars }} 字）</summary>
+            <div class="mt-2 font-mono text-[11px] text-zinc-500 whitespace-pre-wrap leading-relaxed">{{ cw.reasoningTail }}</div>
+          </details>
         </section>
 
         <section v-if="cw.error" class="panel border-red-200 bg-red-50/60 p-4">
@@ -538,7 +679,8 @@
           <div class="text-xs text-red-700 whitespace-pre-wrap leading-relaxed">{{ cw.error }}</div>
         </section>
 
-        <result-view v-if="cw.result" :rec="cw.result" @notify="toast" @updated="cw.result = $event" @open-order="openOrder"></result-view>
+        <result-view v-if="cw.result" :rec="cw.result" @notify="toast" @updated="cw.result = $event"
+                     @open-order="openOrder" @open-pdf="openPdfPreview" @open-chat="openChatDrawer" @open-email="openEmailModal"></result-view>
       </div>
 
       <!-- ================= 单号管理 ================= -->
@@ -693,6 +835,10 @@
                     <button class="seg-btn" :class="rc.mode === 'text' ? 'seg-btn-on' : 'seg-btn-off'" @click="rc.mode = 'text'">纯文本</button>
                   </div>
                   <div class="text-[11px] text-zinc-500 num" v-if="rc.mode === 'vision'">将发送 <b class="text-zinc-800">{{ imageCount(rc) }}</b> 张图像</div>
+                  <div v-if="isDeepSeekTextOnly && rc.mode === 'vision'" class="rounded border border-amber-300/80 bg-amber-50/80 p-2 text-[11px] text-amber-900 space-y-1">
+                    <div>DeepSeek 官方模型不支持图片输入。</div>
+                    <button v-if="!hasImageOnlyFiles(rc)" class="btn btn-ghost !py-0.5 !px-2 text-[11px]" @click="rc.mode = 'text'">一键切换纯文本</button>
+                  </div>
                   <label class="flex items-center justify-between gap-2 text-xs text-zinc-700 cursor-pointer select-none">
                     <span>拼写与语法检查</span>
                     <input type="checkbox" v-model="rc.spellcheck" class="sr-only">
@@ -705,13 +851,35 @@
                 </div>
               </div>
 
-              <div v-if="rc.loading" class="rounded-md bg-white border border-zinc-200 p-4 space-y-3 reveal-in">
-                <div class="flex items-center justify-between text-xs">
-                  <div class="flex items-center gap-2 font-medium text-zinc-900"><span class="w-2 h-2 rounded-full bg-zinc-900 live-dot"></span>正在逐条比对新版文件与上一轮整改要求</div>
-                  <span class="text-zinc-400 num">已用时 {{ fmtTime(rc.elapsed) }}</span>
+              <div v-if="rc.loading || (rc.batches.length && rc.failedBatches.length)" class="rounded-md bg-white border border-zinc-200 p-4 space-y-3 reveal-in">
+                <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div class="flex items-center gap-2 font-medium text-zinc-900">
+                    <span v-if="rc.loading" class="w-2 h-2 rounded-full bg-zinc-900 dark-bar-primary live-dot"></span>
+                    <ui-icon v-else name="alert-triangle" cls="w-3.5 h-3.5 text-red-600"></ui-icon>
+                    <span>{{ rc.progressStage || '正在逐条比对新版文件与上一轮整改要求' }}</span>
+                  </div>
+                  <div class="flex items-center gap-2">
+                    <span class="text-zinc-400 num">{{ rc.progressPct }}% · {{ fmtTime(rc.elapsed) }}</span>
+                    <button v-if="rc.loading" class="btn btn-danger !py-0.5 !px-2 text-xs" :disabled="rc.aborting" @click="abortJob(rc)">
+                      <ui-icon name="square" cls="w-3 h-3"></ui-icon><span>立即中止</span>
+                    </button>
+                    <button v-if="!rc.loading && rc.failedBatches.length" class="btn btn-primary !py-0.5 !px-2.5 text-xs" @click="retryFailedBatches(rc, true)">
+                      <ui-icon name="refresh" cls="w-3 h-3"></ui-icon><span>仅重试失败批次</span>
+                    </button>
+                  </div>
                 </div>
-                <div class="skel h-8 w-full"></div>
-                <div class="space-y-2"><div v-for="n in 3" :key="n" class="skel h-4 w-full"></div></div>
+                <div class="progress-track">
+                  <div class="progress-fill" :style="{ transform: `scaleX(${Math.max(0.02, rc.progressPct / 100)})` }"></div>
+                </div>
+                <div v-if="rc.batches.length" class="flex flex-wrap gap-1.5">
+                  <span v-for="b in rc.batches" :key="b.index" class="badge text-[11px] num"
+                        :class="b.status === 'done' ? 'bg-emerald-50 border-emerald-200 text-emerald-800 dark-badge-pass'
+                               : b.status === 'error' ? 'bg-red-50 border-red-200 text-red-700 dark-badge-fail'
+                               : b.status === 'running' ? 'bg-zinc-900 border-zinc-900 text-white'
+                               : 'bg-zinc-50 border-zinc-200 text-zinc-500'">
+                    批次 {{ b.index + 1 }} · {{ b.label }}
+                  </span>
+                </div>
               </div>
               <div v-if="rc.error" class="rounded-md bg-red-50 border border-red-200 p-3 text-xs text-red-700 whitespace-pre-wrap">{{ rc.error }}</div>
             </section>
@@ -727,7 +895,8 @@
               </button>
             </div>
 
-            <result-view v-if="activeRound" :rec="activeRound" :in-order="true" @notify="toast" @updated="onOrderRoundUpdated"></result-view>
+            <result-view v-if="activeRound" :rec="activeRound" :in-order="true" @notify="toast" @updated="onOrderRoundUpdated"
+                         @open-pdf="openPdfPreview" @open-chat="openChatDrawer" @open-email="openEmailModal"></result-view>
           </template>
         </template>
       </div>
@@ -796,9 +965,14 @@
 
       <!-- ================= API 配置 ================= -->
       <div v-else-if="view === 'settings'" key="settings" class="max-w-[1040px] mx-auto space-y-4">
-        <div class="flex items-center justify-between gap-4">
-          <p class="text-xs text-zinc-500">兼容 OpenAI API 协议（云端中转、本地 llama.cpp / Ollama 等），Base URL 通常以 <code class="font-mono text-zinc-700">/v1</code> 结尾。</p>
-          <button class="btn btn-primary text-xs" @click="editCfg(null)"><ui-icon name="plus" cls="w-3.5 h-3.5"></ui-icon><span>新增配置</span></button>
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <p class="text-xs text-zinc-500">兼容 OpenAI API 协议（DeepSeek 官方、云端中转、本地 llama.cpp / Ollama 等），Base URL 通常以 <code class="font-mono text-zinc-700">/v1</code> 结尾。</p>
+          <div class="flex items-center gap-2">
+            <button class="btn btn-ghost text-xs" @click="applyDeepSeekPreset">
+              <ui-icon name="cpu" cls="w-3.5 h-3.5"></ui-icon><span>DeepSeek 官方预设</span>
+            </button>
+            <button class="btn btn-primary text-xs" @click="editCfg(null)"><ui-icon name="plus" cls="w-3.5 h-3.5"></ui-icon><span>新增配置</span></button>
+          </div>
         </div>
 
         <div v-for="c in configs" :key="c.id" class="panel p-4 flex flex-wrap items-start justify-between gap-4"
@@ -826,7 +1000,7 @@
             <button class="btn btn-danger !py-1 text-xs" @click="delCfg(c)">删除</button>
           </div>
         </div>
-        <div v-if="!configs.length" class="panel py-12 text-center text-xs text-zinc-400">暂无 API 配置，请点击右上角新增</div>
+        <div v-if="!configs.length" class="panel py-12 text-center text-xs text-zinc-400">暂无 API 配置，请点击右上角新增或使用 DeepSeek 官方预设</div>
       </div>
 
       <!-- ================= 历史记录 ================= -->
@@ -886,7 +1060,8 @@
           <button class="btn btn-ghost text-xs" @click="histDetail = null">
             <ui-icon name="arrow-left" cls="w-3.5 h-3.5"></ui-icon><span>返回历史列表</span>
           </button>
-          <result-view :rec="histDetail" @notify="toast" @updated="histDetail = $event" @open-order="openOrder"></result-view>
+          <result-view :rec="histDetail" @notify="toast" @updated="histDetail = $event" @open-order="openOrder"
+                       @open-pdf="openPdfPreview" @open-chat="openChatDrawer" @open-email="openEmailModal"></result-view>
         </template>
       </div>
       </transition>
@@ -930,14 +1105,265 @@
         <button class="text-zinc-400 hover:text-zinc-700 p-1" @click="cfgForm = null"><ui-icon name="x" cls="w-4 h-4"></ui-icon></button>
       </div>
       <div class="p-5 space-y-3.5">
-        <div><label class="text-xs font-medium text-zinc-700">配置名称 *</label><input class="inp mt-1" v-model="cfgForm.name" placeholder="如 云端中转 / 本地 llama.cpp"></div>
-        <div><label class="text-xs font-medium text-zinc-700">Base URL *</label><input class="inp mt-1 font-mono" v-model="cfgForm.base_url" placeholder="https://api.openai.com/v1"></div>
+        <div v-if="!cfgForm.id" class="flex items-center gap-2 pb-1">
+          <span class="text-xs text-zinc-400">快捷预设：</span>
+          <button type="button" class="btn btn-ghost !py-1 !px-2.5 text-xs" @click="applyDeepSeekPreset">
+            <ui-icon name="cpu" cls="w-3.5 h-3.5"></ui-icon><span>DeepSeek 官方</span>
+          </button>
+        </div>
+        <div><label class="text-xs font-medium text-zinc-700">配置名称 *</label><input class="inp mt-1" v-model="cfgForm.name" placeholder="如 DeepSeek 官方 / 云端中转 / 本地 llama.cpp"></div>
+        <div><label class="text-xs font-medium text-zinc-700">Base URL *</label><input class="inp mt-1 font-mono" v-model="cfgForm.base_url" placeholder="https://api.deepseek.com 或 https://api.openai.com/v1"></div>
         <div><label class="text-xs font-medium text-zinc-700">API Key</label>
           <input class="inp mt-1 font-mono" type="password" v-model="cfgForm.api_key" :placeholder="cfgForm.id ? ('留空保持原 Key 不变（当前：' + (cfgForm.masked || '未填写') + '）') : '本地模型可留空'"></div>
       </div>
       <div class="px-5 py-3 border-t border-zinc-200 bg-zinc-50 flex justify-end gap-2">
         <button class="btn btn-ghost text-xs" @click="cfgForm = null">取消</button>
         <button class="btn btn-primary text-xs" @click="saveCfg">保存</button>
+      </div>
+    </div>
+  </div>
+  </transition>
+
+  <!-- 模块 3：检查后“询问 AI”文档对话抽屉 -->
+  <transition name="drawer">
+  <div v-if="chatDrawer.open" class="fixed inset-0 bg-zinc-950/25 z-40 flex justify-end" @click.self="chatDrawer.open = false">
+    <aside class="drawer-panel w-full max-w-[460px] h-full bg-white border-l border-zinc-200 shadow-2xl flex flex-col">
+      <div class="px-4 py-3 border-b border-zinc-200 flex items-center justify-between gap-2 shrink-0">
+        <div class="min-w-0">
+          <div class="flex items-center gap-2">
+            <ui-icon name="message-square" cls="w-4 h-4 text-zinc-700"></ui-icon>
+            <h3 class="text-sm font-semibold text-zinc-900">文档问答助手</h3>
+            <span class="text-[11px] font-mono text-zinc-400 num">{{ chatDrawer.pageCount }} 页已缓存</span>
+          </div>
+          <div class="text-[11px] text-zinc-400 truncate mt-0.5">{{ chatDrawer.rec && (chatDrawer.rec.order_no || chatDrawer.rec.standard_name) }} · 回答强制附带 [P.X] 页码溯源</div>
+        </div>
+        <div class="flex items-center gap-1 shrink-0">
+          <button v-if="chatDrawer.messages.length" class="btn btn-ghost !p-1.5 text-xs" title="清空对话" @click="clearChat">
+            <ui-icon name="trash" cls="w-3.5 h-3.5"></ui-icon>
+          </button>
+          <button class="btn btn-ghost !p-1.5 text-xs" @click="chatDrawer.open = false">
+            <ui-icon name="x" cls="w-4 h-4"></ui-icon>
+          </button>
+        </div>
+      </div>
+
+      <div ref="chatScroll" class="flex-1 overflow-auto p-4 space-y-3.5" @click="onChatContentClick">
+        <div v-if="!chatDrawer.messages.length && !chatDrawer.sending" class="space-y-3 py-4">
+          <div class="text-xs text-zinc-500 leading-relaxed">
+            基于本次核查缓存的文档文本快速问答，无需重新上传图片。点击回答中的 <span class="page-chip">P.X</span> 可直接预览原页。
+          </div>
+          <div class="space-y-1.5">
+            <div class="text-[11px] font-medium text-zinc-400">常用速查问题</div>
+            <button v-for="q in QUICK_QUESTIONS" :key="q" @click="sendChat(q)"
+                    class="w-full text-left px-3 py-2 rounded-md border border-zinc-200 hover:bg-zinc-50 text-xs text-zinc-700 transition-colors">
+              {{ q }}
+            </button>
+          </div>
+        </div>
+
+        <div v-for="m in chatDrawer.messages" :key="m.id" class="space-y-1.5">
+          <div v-if="m.role === 'user'" class="flex justify-end">
+            <div class="max-w-[85%] rounded-lg px-3 py-2 text-xs leading-relaxed bg-zinc-900 text-white whitespace-pre-wrap">{{ m.content }}</div>
+          </div>
+          <div v-else class="space-y-1.5">
+            <details v-if="m.reasoning" class="rounded-md border border-zinc-200 bg-zinc-50/70 px-3 py-1.5 text-[11px]">
+              <summary class="cursor-pointer text-zinc-500 font-medium select-none">查看思考过程</summary>
+              <div class="mt-1.5 font-mono text-zinc-500 whitespace-pre-wrap leading-relaxed">{{ m.reasoning }}</div>
+            </details>
+            <div class="rounded-lg border border-zinc-200 bg-zinc-50/60 px-3.5 py-2.5 text-xs leading-relaxed text-zinc-800 md" v-html="renderChatMarkdown(m.content)"></div>
+          </div>
+        </div>
+
+        <div v-if="chatDrawer.sending" class="space-y-1.5">
+          <details v-if="chatDrawer.streamingReasoning" open class="rounded-md border border-zinc-200 bg-zinc-50/70 px-3 py-1.5 text-[11px]">
+            <summary class="cursor-pointer text-zinc-500 font-medium select-none">推理模型思考中…</summary>
+            <div class="mt-1.5 font-mono text-zinc-500 whitespace-pre-wrap leading-relaxed">{{ chatDrawer.streamingReasoning }}</div>
+          </details>
+          <div class="rounded-lg border border-zinc-200 bg-zinc-50/60 px-3.5 py-2.5 text-xs leading-relaxed text-zinc-800 md">
+            <div v-if="chatDrawer.streamingText" v-html="renderChatMarkdown(chatDrawer.streamingText)"></div>
+            <span v-else class="text-zinc-400">正在检索文档并生成带页码溯源的回答…</span>
+          </div>
+        </div>
+
+        <div v-if="chatDrawer.error" class="rounded-md border border-red-200 bg-red-50/70 px-3 py-2 text-xs text-red-700">{{ chatDrawer.error }}</div>
+      </div>
+
+      <div class="p-3 border-t border-zinc-200 bg-zinc-50/70 shrink-0">
+        <div class="flex gap-2 items-end">
+          <textarea v-model="chatDrawer.input" rows="2" class="inp text-xs resize-none flex-1"
+                    placeholder="提问说明书内容，如：最大载重和轮胎气压是多少？（Enter 发送）"
+                    @keydown.enter.exact.prevent="sendChat()"></textarea>
+          <button class="btn btn-primary !px-3 !py-2 shrink-0" :disabled="chatDrawer.sending || !chatDrawer.input.trim()" @click="sendChat()">
+            <ui-icon name="send" cls="w-3.5 h-3.5"></ui-icon>
+          </button>
+        </div>
+      </div>
+    </aside>
+  </div>
+  </transition>
+
+  <!-- 模块 4：PDF 原页高清预览抽屉 -->
+  <transition name="drawer">
+  <div v-if="pdfDrawer.open" class="fixed inset-0 bg-zinc-950/30 z-50 flex justify-end" @click.self="pdfDrawer.open = false">
+    <aside class="drawer-panel w-full max-w-[640px] h-full bg-white border-l border-zinc-200 shadow-2xl flex flex-col">
+      <div class="px-4 py-3 border-b border-zinc-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <div class="flex items-center gap-2 min-w-0">
+          <ui-icon name="eye" cls="w-4 h-4 text-zinc-700"></ui-icon>
+          <span class="text-sm font-semibold text-zinc-900 truncate">{{ pdfDrawer.fileName }}</span>
+          <select v-if="pdfDrawer.files.length > 1" class="inp !w-auto !py-0.5 text-xs" :value="pdfDrawer.activeFileId" @change="switchPdfFile($event.target.value)">
+            <option v-for="f in pdfDrawer.files" :key="f.id" :value="f.id">{{ f.name }}</option>
+          </select>
+        </div>
+        <button class="btn btn-ghost !p-1.5 text-xs" @click="pdfDrawer.open = false">
+          <ui-icon name="x" cls="w-4 h-4"></ui-icon>
+        </button>
+      </div>
+
+      <div class="px-4 py-2 border-b border-zinc-200 bg-zinc-50 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+        <div class="flex items-center gap-1.5">
+          <button class="btn btn-ghost !py-1 !px-2 text-xs" :disabled="pdfDrawer.page <= 1" @click="stepPdfPage(-1)">
+            <ui-icon name="chevron-left" cls="w-3.5 h-3.5"></ui-icon><span>上一页</span>
+          </button>
+          <span class="font-mono px-2 text-zinc-700 num">P.{{ pdfDrawer.page }} / {{ pdfDrawer.totalPages }}</span>
+          <button class="btn btn-ghost !py-1 !px-2 text-xs" :disabled="pdfDrawer.page >= pdfDrawer.totalPages" @click="stepPdfPage(1)">
+            <span>下一页</span><ui-icon name="chevron-right" cls="w-3.5 h-3.5"></ui-icon>
+          </button>
+        </div>
+        <div class="flex items-center gap-1.5">
+          <button class="btn btn-ghost !p-1" :disabled="pdfDrawer.zoom <= 60" @click="pdfDrawer.zoom = Math.max(60, pdfDrawer.zoom - 20)" title="缩小">
+            <ui-icon name="zoom-out" cls="w-3.5 h-3.5"></ui-icon>
+          </button>
+          <span class="font-mono w-10 text-center text-zinc-600 num">{{ pdfDrawer.zoom }}%</span>
+          <button class="btn btn-ghost !p-1" :disabled="pdfDrawer.zoom >= 220" @click="pdfDrawer.zoom = Math.min(220, pdfDrawer.zoom + 20)" title="放大">
+            <ui-icon name="zoom-in" cls="w-3.5 h-3.5"></ui-icon>
+          </button>
+        </div>
+      </div>
+
+      <div class="flex-1 overflow-auto p-4 bg-zinc-100/70 flex flex-col items-center">
+        <div v-if="pdfDrawer.loading" class="w-full max-w-md py-16 text-center text-xs text-zinc-500 space-y-2">
+          <div class="w-5 h-5 border-2 border-zinc-300 border-t-zinc-800 rounded-full animate-spin mx-auto"></div>
+          <div>正在高清渲染第 {{ pdfDrawer.page }} 页…</div>
+        </div>
+        <div v-if="pdfDrawer.error" class="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-700 max-w-md">{{ pdfDrawer.error }}</div>
+        <img v-show="!pdfDrawer.loading && !pdfDrawer.error && pdfDrawer.imgUrl"
+             :src="pdfDrawer.imgUrl"
+             :style="{ width: pdfDrawer.zoom + '%', maxWidth: 'none' }"
+             class="rounded border border-zinc-200 shadow-sm bg-white"
+             @load="pdfDrawer.loading = false"
+             @error="onPdfImgError"
+             :alt="'PDF 第 ' + pdfDrawer.page + ' 页'">
+      </div>
+    </aside>
+  </div>
+  </transition>
+
+  <!-- 模块 5：一键双语整改通知邮件弹窗 -->
+  <transition name="modal">
+  <div v-if="emailModal.open" class="fixed inset-0 bg-zinc-950/35 backdrop-blur-[1px] z-50 flex items-center justify-center p-6" @click.self="emailModal.open = false">
+    <div class="modal-card bg-white rounded-lg shadow-xl border border-zinc-200 w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden">
+      <div class="px-5 py-3.5 border-b border-zinc-200 flex items-center justify-between">
+        <div class="flex items-center gap-2">
+          <ui-icon name="mail" cls="w-4 h-4 text-zinc-700"></ui-icon>
+          <h3 class="text-sm font-semibold text-zinc-900">中英双语整改通知邮件草稿</h3>
+          <span class="badge bg-zinc-100 text-zinc-700 border-zinc-200 num">共 {{ emailModal.count }} 项待整改</span>
+        </div>
+        <button class="text-zinc-400 hover:text-zinc-700 p-1" @click="emailModal.open = false"><ui-icon name="x" cls="w-4 h-4"></ui-icon></button>
+      </div>
+      <div class="p-5 overflow-auto space-y-3.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <label class="flex items-center gap-2 text-xs text-zinc-700 cursor-pointer select-none">
+            <input type="checkbox" v-model="emailModal.includePartial" @change="rebuildEmail">
+            <span>包含“不完整 / 存疑”项（PARTIAL）</span>
+          </label>
+          <div class="flex items-center gap-2">
+            <button class="btn btn-ghost text-xs" @click="copyEmailPlain"><ui-icon name="copy" cls="w-3.5 h-3.5"></ui-icon><span>复制纯文本</span></button>
+            <button class="btn btn-primary text-xs" @click="copyEmailHtml"><ui-icon name="mail" cls="w-3.5 h-3.5"></ui-icon><span>复制富文本（Outlook）</span></button>
+          </div>
+        </div>
+        <div>
+          <label class="text-xs font-medium text-zinc-600">邮件主题</label>
+          <input class="inp mt-1 font-mono text-xs" v-model="emailModal.subject">
+        </div>
+        <div>
+          <label class="text-xs font-medium text-zinc-600">邮件正文（可编辑）</label>
+          <textarea class="inp mt-1 font-mono text-xs leading-relaxed" rows="18" v-model="emailModal.plain"></textarea>
+        </div>
+      </div>
+    </div>
+  </div>
+  </transition>
+
+  <!-- 模块 6：GitHub 零 Git 热更新弹窗 -->
+  <transition name="modal">
+  <div v-if="updateModal" class="fixed inset-0 bg-zinc-950/35 backdrop-blur-[1px] z-50 flex items-center justify-center p-6" @click.self="updateModal = false">
+    <div class="modal-card bg-white rounded-lg shadow-xl border border-zinc-200 w-full max-w-xl max-h-[88vh] flex flex-col overflow-hidden">
+      <div class="px-5 py-3.5 border-b border-zinc-200 flex items-center justify-between">
+        <div class="flex items-center gap-2">
+          <ui-icon name="download-cloud" cls="w-4 h-4 text-zinc-700"></ui-icon>
+          <h3 class="text-sm font-semibold text-zinc-900">系统版本与 GitHub 一键热更新</h3>
+        </div>
+        <button class="text-zinc-400 hover:text-zinc-700 p-1" @click="updateModal = false"><ui-icon name="x" cls="w-4 h-4"></ui-icon></button>
+      </div>
+      <div class="p-5 overflow-auto space-y-4 text-xs">
+        <div class="grid grid-cols-2 gap-3">
+          <div class="rounded-md border border-zinc-200 p-3 bg-zinc-50/70">
+            <div class="text-zinc-400">当前本地版本</div>
+            <div class="text-lg font-semibold font-mono text-zinc-900 mt-0.5">v{{ updateState.current_version }}</div>
+          </div>
+          <div class="rounded-md border border-zinc-200 p-3 bg-zinc-50/70">
+            <div class="text-zinc-400">远端最新版本</div>
+            <div class="text-lg font-semibold font-mono mt-0.5" :class="updateState.has_update ? 'text-red-600' : 'text-emerald-700'">
+              v{{ updateState.latest_version }}
+              <span v-if="updateState.has_update" class="text-[11px] font-sans font-medium ml-1">有新版本</span>
+            </div>
+          </div>
+        </div>
+
+        <div v-if="updateState.restarting" class="rounded-md border border-blue-200 bg-blue-50/70 px-3.5 py-2.5 text-blue-800 flex items-center gap-2">
+          <span class="w-3.5 h-3.5 border-2 border-blue-300 border-t-blue-700 rounded-full animate-spin"></span>
+          <span>正在通过 restart_helper.bat 重启 8000 端口服务，就绪后页面将自动刷新…</span>
+        </div>
+        <div v-if="updateState.error" class="rounded-md border border-red-200 bg-red-50/70 px-3 py-2 text-red-700">{{ updateState.error }}</div>
+
+        <div class="rounded-md border border-zinc-200 p-3.5 space-y-2.5">
+          <div class="font-medium text-zinc-800">更新源配置（绝对保护 data/、venv/、.git/、update_config.json）</div>
+          <div class="grid grid-cols-3 gap-2">
+            <div class="col-span-2">
+              <label class="text-[11px] text-zinc-500">GitHub 仓库 (owner/repo)</label>
+              <input class="inp mt-1 font-mono text-xs" v-model="updateForm.repo" placeholder="Meacle/compliance-workbench">
+            </div>
+            <div>
+              <label class="text-[11px] text-zinc-500">分支</label>
+              <input class="inp mt-1 font-mono text-xs" v-model="updateForm.branch" placeholder="main">
+            </div>
+          </div>
+          <div class="flex items-center justify-between pt-1">
+            <label class="flex items-center gap-2 text-zinc-600 cursor-pointer select-none">
+              <input type="checkbox" v-model="updateForm.auto_check">
+              <span>启动 2 秒后后台静默检查更新</span>
+            </label>
+            <button class="btn btn-ghost !py-1 !px-2.5 text-xs" @click="saveUpdateCfg">保存配置</button>
+          </div>
+        </div>
+
+        <div v-if="updateState.changelog" class="space-y-1.5">
+          <div class="font-medium text-zinc-700">更新日志</div>
+          <pre class="rounded-md border border-zinc-200 bg-zinc-50/70 p-3 font-mono text-[11px] text-zinc-700 whitespace-pre-wrap max-h-48 overflow-auto leading-relaxed">{{ updateState.changelog }}</pre>
+        </div>
+      </div>
+      <div class="px-5 py-3 border-t border-zinc-200 bg-zinc-50 flex items-center justify-between gap-2">
+        <span class="text-[11px] text-zinc-400 num">{{ updateState.checked_at ? ('上次检查：' + updateState.checked_at) : '尚未检查' }}</span>
+        <div class="flex items-center gap-2">
+          <button class="btn btn-ghost text-xs" :disabled="updateState.checking || updateState.applying" @click="checkUpdate(false)">
+            <ui-icon name="refresh" :cls="'w-3.5 h-3.5 ' + (updateState.checking ? 'animate-spin' : '')"></ui-icon>
+            <span>{{ updateState.checking ? '检查中…' : '检查更新' }}</span>
+          </button>
+          <button class="btn btn-primary text-xs" :disabled="updateState.applying || updateState.restarting" @click="applyUpdate">
+            <ui-icon name="download-cloud" cls="w-3.5 h-3.5"></ui-icon>
+            <span>{{ updateState.applying ? '下载并覆盖中…' : '一键热更新并重启' }}</span>
+          </button>
+        </div>
       </div>
     </div>
   </div>
@@ -976,14 +1402,27 @@
         <div class="text-xs text-zinc-400">文件：{{ (rec.files || []).join('、') }}</div>
       </div>
 
-      <a v-if="reportReady" class="btn btn-primary" :href="'/api/history/' + rec.id + '/export'">
-        <ui-icon name="download" cls="w-3.5 h-3.5"></ui-icon><span>导出 Word 报告</span>
-      </a>
-      <span v-else class="badge bg-amber-50 border-amber-200 text-amber-800 !py-1.5 !px-3">
-        <span class="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
-        请先完成人工判定后导出报告
-      </span>
+      <div class="flex flex-wrap items-center gap-2">
+        <button class="btn btn-ghost text-xs" @click="$emit('openChat', rec)">
+          <ui-icon name="message-square" cls="w-3.5 h-3.5"></ui-icon><span>询问 AI</span>
+        </button>
+        <button v-if="rec.result" class="btn btn-ghost text-xs" @click="$emit('openEmail', { rec, items })">
+          <ui-icon name="mail" cls="w-3.5 h-3.5"></ui-icon><span>生成整改邮件</span>
+        </button>
+        <a v-if="reportReady" class="btn btn-primary" :href="'/api/history/' + rec.id + '/export'">
+          <ui-icon name="download" cls="w-3.5 h-3.5"></ui-icon><span>导出 Word 报告</span>
+        </a>
+        <span v-else class="badge bg-amber-50 border-amber-200 text-amber-800 dark-badge-partial !py-1.5 !px-3">
+          <span class="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
+          请先完成人工判定后导出报告
+        </span>
+      </div>
     </div>
+
+    <details v-if="rec.reasoning" class="rounded-md border border-zinc-200 bg-zinc-50/70 px-3.5 py-2.5 text-xs">
+      <summary class="cursor-pointer font-medium text-zinc-700 select-none">模型思考过程（reasoning_content）</summary>
+      <div class="mt-2 font-mono text-[11px] text-zinc-500 whitespace-pre-wrap leading-relaxed max-h-64 overflow-auto">{{ rec.reasoning }}</div>
+    </details>
 
     <template v-if="rec.result">
       <!-- 紧凑分段 KPI 统计条 -->
@@ -1006,9 +1445,9 @@
         <div class="flex flex-wrap items-center justify-between gap-2">
           <h3 class="text-[13.5px] font-semibold text-zinc-900">整改复查异同对比</h3>
           <div class="flex gap-1.5 num">
-            <span class="badge bg-emerald-50 text-emerald-800 border-emerald-200"><span class="w-1.5 h-1.5 rounded-full bg-emerald-600"></span>已整改 {{ rectCounts.fixed }}</span>
-            <span class="badge bg-amber-50 text-amber-800 border-amber-200"><span class="w-1.5 h-1.5 rounded-full bg-amber-500"></span>部分整改 {{ rectCounts.partial }}</span>
-            <span class="badge bg-red-50 text-red-700 border-red-200"><span class="w-1.5 h-1.5 rounded-full bg-red-600"></span>未整改 {{ rectCounts.notFixed }}</span>
+            <span class="badge bg-emerald-50 text-emerald-800 border-emerald-200 dark-badge-pass"><span class="w-1.5 h-1.5 rounded-full bg-emerald-600"></span>已整改 {{ rectCounts.fixed }}</span>
+            <span class="badge bg-amber-50 text-amber-800 border-amber-200 dark-badge-partial"><span class="w-1.5 h-1.5 rounded-full bg-amber-500"></span>部分整改 {{ rectCounts.partial }}</span>
+            <span class="badge bg-red-50 text-red-700 border-red-200 dark-badge-fail"><span class="w-1.5 h-1.5 rounded-full bg-red-600"></span>未整改 {{ rectCounts.notFixed }}</span>
           </div>
         </div>
         <div v-if="recheck.overall_diff" class="rounded-md bg-white border border-zinc-200 px-3.5 py-2.5 text-[13px] text-zinc-700 leading-relaxed">
@@ -1037,7 +1476,13 @@
                     {{ RECTIFY_STATUS[r.rectify_status].label }}
                   </span>
                 </td>
-                <td class="py-2.5 px-2.5 wrap text-xs"><div class="font-medium text-zinc-800">{{ r.new_location }}</div><div v-if="r.new_quote" class="text-zinc-500 font-mono mt-0.5">{{ r.new_quote }}</div></td>
+                <td class="py-2.5 px-2.5 wrap text-xs">
+                  <div class="font-medium text-zinc-800">{{ r.new_location }}</div>
+                  <div v-if="pageNums(r.new_location).length" class="mt-1 flex flex-wrap gap-1">
+                    <button v-for="p in pageNums(r.new_location)" :key="p" type="button" class="page-chip" @click="$emit('openPdf', { rec, page: p })" title="点击预览原页">P.{{ p }}</button>
+                  </div>
+                  <div v-if="r.new_quote" class="text-zinc-500 font-mono mt-0.5">{{ r.new_quote }}</div>
+                </td>
                 <td class="py-2.5 px-2.5 wrap text-xs leading-relaxed" :class="r.rectify_status === 'NOT_FIXED' ? 'text-red-700 font-medium' : 'text-zinc-700'">{{ r.diff_analysis }}</td>
               </tr>
             </tbody>
@@ -1066,7 +1511,7 @@
             <th class="py-2.5 px-2.5 text-left w-44">要求简述</th>
             <th class="py-2.5 px-2.5 text-left w-64">标准原文</th>
             <th class="py-2.5 px-2.5 text-left w-24">AI 判定</th>
-            <th class="py-2.5 px-2.5 text-left w-32">定位</th>
+            <th class="py-2.5 px-2.5 text-left w-36">定位</th>
             <th class="py-2.5 px-2.5 text-left">文件原文摘录</th>
             <th class="py-2.5 px-2.5 text-left">差异 / 缺失说明</th>
             <th class="py-2.5 px-2.5 text-left w-28">人工判定</th>
@@ -1083,7 +1528,12 @@
                   {{ STATUS[x.status].label }}
                 </span>
               </td>
-              <td class="py-2.5 px-2.5 wrap text-xs text-zinc-600">{{ x.location }}</td>
+              <td class="py-2.5 px-2.5 wrap text-xs text-zinc-600">
+                <div>{{ x.location }}</div>
+                <div v-if="pageNums(x.location).length" class="mt-1 flex flex-wrap gap-1">
+                  <button v-for="p in pageNums(x.location)" :key="p" type="button" class="page-chip" @click="$emit('openPdf', { rec, page: p })" title="点击预览原页">P.{{ p }}</button>
+                </div>
+              </td>
               <td class="py-2.5 px-2.5 wrap text-xs text-zinc-500 font-mono leading-relaxed">{{ x.manual_quote }}</td>
               <td class="py-2.5 px-2.5 wrap leading-relaxed" :class="x._st === 'FAIL' ? 'text-red-700 font-medium' : 'text-zinc-700'">{{ x.gap_analysis }}</td>
               <td class="py-2.5 px-2.5">
@@ -1168,8 +1618,13 @@
               <tbody class="divide-y divide-zinc-100">
                 <tr v-for="(x, i) in langIssues" :key="i" class="align-top">
                   <td class="py-2 px-2.5 text-center text-xs text-zinc-400 num">{{ i + 1 }}</td>
-                  <td class="py-2 px-2.5 wrap text-xs text-zinc-600">{{ x.location }}</td>
-                  <td class="py-2 px-2.5"><span class="badge bg-amber-50 text-amber-800 border-amber-200">{{ x.type || '语言问题' }}</span></td>
+                  <td class="py-2 px-2.5 wrap text-xs text-zinc-600">
+                    <div>{{ x.location }}</div>
+                    <div v-if="pageNums(x.location).length" class="mt-1 flex flex-wrap gap-1">
+                      <button v-for="p in pageNums(x.location)" :key="p" type="button" class="page-chip" @click="$emit('openPdf', { rec, page: p })" title="点击预览原页">P.{{ p }}</button>
+                    </div>
+                  </td>
+                  <td class="py-2 px-2.5"><span class="badge bg-amber-50 text-amber-800 border-amber-200 dark-badge-partial">{{ x.type || '语言问题' }}</span></td>
                   <td class="py-2 px-2.5 wrap text-xs text-red-700 bg-red-50/40 font-mono">{{ x.original }}</td>
                   <td class="py-2 px-2.5 wrap text-xs text-emerald-800 bg-emerald-50/40 font-mono">{{ x.suggestion }}</td>
                   <td class="py-2 px-2.5 wrap text-xs text-zinc-600">{{ x.reason }}</td>
@@ -1203,6 +1658,6 @@
   </section>
 </script>
 
-<script src="/static/app.js?v=7"></script>
+<script src="/static/app.js?v=8"></script>
 </body>
 </html>
