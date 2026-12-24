@@ -437,6 +437,19 @@
       </div>
     </nav>
 
+    <div class="px-3 pb-2">
+      <label class="dropzone flex items-center gap-2 rounded-md border border-dashed px-2.5 py-2 text-[11px] cursor-pointer transition-colors"
+             :class="quickPdfDragging ? 'dropzone-active border-zinc-900 bg-zinc-200/70 text-zinc-950' : 'border-zinc-300 bg-zinc-50/60 text-zinc-600 hover:border-zinc-400 hover:text-zinc-900'"
+             @dragover.prevent="quickPdfDragging = true"
+             @dragleave.prevent="quickPdfDragging = false"
+             @drop.prevent="onQuickPdfDrop"
+             title="直接拖入或点击 PDF 文件，免跑 AI 立即使用电子卡尺测量字高与图标高度">
+        <input type="file" class="hidden" accept=".pdf" @change="onQuickPdfPick">
+        <ui-icon name="ruler" cls="w-3.5 h-3.5 shrink-0"></ui-icon>
+        <span class="truncate">{{ quickPdfUploading ? '打开 PDF 中…' : (quickPdfDragging ? '松开测距预览' : '拖入 PDF 快速测字高') }}</span>
+      </label>
+    </div>
+
     <div class="px-4 py-3 border-t border-zinc-200/80 text-[11px] text-zinc-400 leading-relaxed">
       <div class="flex items-center justify-between gap-2">
         <span>本地存储 · SQLite</span>
@@ -451,8 +464,8 @@
     <header class="h-[52px] bg-white border-b border-zinc-200/90 flex items-center px-6 gap-3 shrink-0">
       <h1 class="text-[15px] font-semibold tracking-tight text-zinc-900 flex-1 truncate">{{ viewTitle }}</h1>
 
-      <!-- 仅在需要触发核查/复查/稽核/审图的视图展示模型切换器，避免纯查阅页顶栏喧宾夺主 -->
-      <div v-if="view === 'manual' || view === 'label' || view === 'orders' || view === 'consistency' || view === 'visual'" class="flex items-center gap-2 shrink-0">
+      <!-- 仅在需要触发核查/复查/稽核的视图展示模型切换器，避免纯查阅页顶栏喧宾夺主 -->
+      <div v-if="view === 'manual' || view === 'label' || view === 'orders' || view === 'consistency'" class="flex items-center gap-2 shrink-0">
         <span class="text-xs text-zinc-400 whitespace-nowrap">接口</span>
         <div class="sel-wrap w-36 lg:w-44">
           <select class="inp !h-8 !py-0 !pl-2.5 text-xs" :value="activeCfg && activeCfg.id" @change="activate(+$event.target.value)">
@@ -530,7 +543,9 @@
                 <ui-icon name="upload" cls="w-4 h-4"></ui-icon>
               </div>
               <div class="text-[13px] font-medium text-zinc-700">{{ cw.uploading ? '正在读取文件…' : '拖拽文件至此，或点击选择' }}</div>
-              <div class="text-xs text-zinc-400 mt-1.5">支持 PDF、DOCX、XLSX 及 PNG / JPG / WEBP，可同时上传多个文件；PDF 支持按页码范围筛选</div>
+              <div class="text-xs text-zinc-400 mt-1.5">
+                支持 PDF、DOCX、XLSX 及 PNG / JPG / WEBP，可同时上传多个文件；PDF 支持按页码范围筛选<span v-if="view === 'label'" class="text-zinc-600 font-medium"> · 支持直接 Ctrl+V 粘贴截图</span>
+              </div>
             </label>
 
             <transition-group v-if="cw.files.length" name="row" tag="div" class="mt-4 border border-zinc-200 rounded-md divide-y divide-zinc-100">
@@ -542,8 +557,15 @@
                     <div class="text-xs text-zinc-400 num">{{ fileDesc(f) }} · {{ fmtSize(f.size) }}</div>
                   </div>
                   <template v-if="f.type === 'pdf'">
-                    <input class="inp !w-52 !py-1 text-xs font-mono" v-model="f.range" placeholder="页码范围，如 1-25（留空=全部）">
-                    <span class="w-24 text-xs num text-right" :class="rangeInfo(f).error ? 'text-red-600' : 'text-zinc-500'">
+                    <button type="button"
+                            class="btn btn-ghost !py-1 !px-2 text-[11px] shrink-0"
+                            title="无需跑 AI 核查，直接预览 PDF 并使用电子卡尺测量字高/图标高度"
+                            @click="openFilePdfPreview(f, 1)">
+                      <ui-icon name="ruler" cls="w-3.5 h-3.5"></ui-icon>
+                      <span>预览/测字高</span>
+                    </button>
+                    <input class="inp !w-44 !py-1 text-xs font-mono" v-model="f.range" placeholder="页码范围，如 1-25">
+                    <span class="w-20 text-xs num text-right" :class="rangeInfo(f).error ? 'text-red-600' : 'text-zinc-500'">
                       {{ rangeInfo(f).error || ('核查 ' + rangeInfo(f).count + ' 页') }}
                     </span>
                   </template>
@@ -776,8 +798,9 @@
               <thead class="bg-zinc-50 border-b border-zinc-200 text-xs text-zinc-500 font-medium"><tr>
                 <th class="py-2.5 px-4 text-left w-52">单号</th>
                 <th class="py-2.5 px-3 text-left">样品型号 / 备注</th>
-                <th class="py-2.5 px-3 text-left w-48">说明书状态</th>
-                <th class="py-2.5 px-3 text-left w-48">标签状态</th>
+                <th class="py-2.5 px-3 text-left w-44">说明书状态</th>
+                <th class="py-2.5 px-3 text-left w-44">标签状态</th>
+                <th class="py-2.5 px-3 text-left w-40">跨载体稽核</th>
                 <th class="py-2.5 px-3 text-left w-40">最近更新</th>
                 <th class="py-2.5 px-4 text-right w-56">操作</th>
               </tr></thead>
@@ -802,6 +825,12 @@
                       {{ orderCatBadge(o.label_latest).text }}
                     </span>
                   </td>
+                  <td class="py-2.5 px-3">
+                    <span class="badge num" :class="orderConsistencyBadge(o.consistency_latest, o.consistency_count).cls">
+                      <span class="w-1.5 h-1.5 rounded-full" :class="orderConsistencyBadge(o.consistency_latest, o.consistency_count).dot"></span>
+                      {{ orderConsistencyBadge(o.consistency_latest, o.consistency_count).text }}
+                    </span>
+                  </td>
                   <td class="py-2.5 px-3 text-xs text-zinc-500 num">{{ o.updated_at }}</td>
                   <td class="py-2.5 px-4 text-right space-x-1.5 whitespace-nowrap">
                     <a v-if="o.manual_latest || o.label_latest" class="btn btn-ghost !py-1 !px-2 text-xs"
@@ -810,7 +839,7 @@
                     <button class="btn btn-danger !py-1 !px-2 text-xs" @click="delOrder(o)">删除</button>
                   </td>
                 </tr>
-                <tr v-if="!orders.length"><td colspan="6" class="py-12 text-center text-xs text-zinc-400">暂无单号记录，请先在说明书或标签检查中输入单号发起核查</td></tr>
+                <tr v-if="!orders.length"><td colspan="7" class="py-12 text-center text-xs text-zinc-400">暂无单号记录，请先在说明书、标签检查或跨载体稽核中输入单号发起核查</td></tr>
               </tbody>
             </table>
             </div>
@@ -836,7 +865,7 @@
               <div><button class="btn btn-ghost text-xs" @click="saveOrderMeta">保存单号信息</button></div>
             </div>
 
-            <div class="pt-1 border-t border-zinc-100 flex items-center justify-between">
+            <div class="pt-1 border-t border-zinc-100 flex flex-wrap items-center justify-between gap-2">
               <div class="seg-wrap">
                 <button class="seg-btn" :class="orderTab === 'manual' ? 'seg-btn-on' : 'seg-btn-off'" @click="orderTab = 'manual'">
                   说明书核查 <span class="num text-zinc-400 ml-1">{{ orderDetail.manual.length }}</span>
@@ -844,9 +873,82 @@
                 <button class="seg-btn" :class="orderTab === 'label' ? 'seg-btn-on' : 'seg-btn-off'" @click="orderTab = 'label'">
                   标签核查 <span class="num text-zinc-400 ml-1">{{ orderDetail.label.length }}</span>
                 </button>
+                <button class="seg-btn" :class="orderTab === 'consistency' ? 'seg-btn-on' : 'seg-btn-off'" @click="orderTab = 'consistency'">
+                  跨载体一致性稽核 <span class="num text-zinc-400 ml-1">{{ (orderDetail.consistency_audits || []).length }}</span>
+                </button>
               </div>
+              <button type="button" class="btn btn-ghost !py-1 !px-2.5 text-xs" @click="goNewConsistencyAudit(orderDetail)">
+                <ui-icon name="link" cls="w-3.5 h-3.5"></ui-icon>
+                <span>带单号发起新一轮跨载体稽核</span>
+              </button>
             </div>
           </div>
+
+          <!-- 跨载体一致性稽核记录视图 -->
+          <template v-if="orderTab === 'consistency'">
+            <div v-if="!(orderDetail.consistency_audits || []).length" class="panel py-12 text-center space-y-3">
+              <div class="text-sm text-zinc-500">单号 <span class="font-mono font-medium text-zinc-800">{{ orderDetail.order_no }}</span> 暂无跨载体一致性稽核记录</div>
+              <button class="btn btn-primary" @click="goNewConsistencyAudit(orderDetail)">发起跨载体一致性稽核</button>
+            </div>
+            <div v-else class="space-y-3">
+              <div v-for="a in orderDetail.consistency_audits" :key="a.id" class="panel overflow-hidden">
+                <div class="p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div class="space-y-1">
+                    <div class="flex flex-wrap items-center gap-2 text-xs">
+                      <span class="font-mono font-semibold text-zinc-900">#{{ a.id }}</span>
+                      <span class="badge num" :class="a.conflict_count ? 'bg-red-50 text-red-700 border-red-200 dark-badge-fail' : (a.partial_count ? 'bg-amber-50 text-amber-800 border-amber-200 dark-badge-partial' : 'bg-emerald-50 text-emerald-800 border-emerald-200 dark-badge-pass')">
+                        冲突 {{ a.conflict_count || 0 }} / 缺失 {{ a.partial_count || 0 }} / 一致 {{ a.match_count || 0 }}
+                      </span>
+                      <span class="text-zinc-400 font-mono">{{ a.model || '-' }}</span>
+                      <span class="text-zinc-400 num">{{ a.created_at }}</span>
+                    </div>
+                    <div class="text-[11px] text-zinc-500">
+                      参比载体：{{ (a.carriers || []).map(c => (c.role_label || c.role) + '(' + (c.file_name || '文本') + ')').join('、') }}
+                    </div>
+                  </div>
+                  <div class="flex items-center gap-2">
+                    <button type="button" class="btn btn-ghost !py-1 !px-2.5 text-xs" @click="toggleOrderConExpand(a.id)">
+                      {{ orderExpandedConId === a.id ? '收起矩阵' : '展开冲突矩阵' }}
+                    </button>
+                    <button type="button" class="btn btn-ghost !py-1 !px-2.5 text-xs" @click="openOrderConAudit(a)">在稽核页打开</button>
+                    <a class="btn btn-primary !py-1 !px-2.5 text-xs" :href="'/api/consistency/audits/' + a.id + '/export'">
+                      <ui-icon name="download" cls="w-3.5 h-3.5"></ui-icon><span>导出 Word</span>
+                    </a>
+                  </div>
+                </div>
+                <div v-if="orderExpandedConId === a.id && a.result && a.result.rows" class="border-t border-zinc-200 overflow-x-auto">
+                  <table class="w-full text-xs min-w-[680px]">
+                    <thead class="bg-zinc-50 border-b border-zinc-200 text-zinc-500 font-medium">
+                      <tr>
+                        <th class="py-2 px-3 text-left w-44">比对维度</th>
+                        <th class="py-2 px-3 text-left w-24">状态</th>
+                        <th class="py-2 px-3 text-left">各载体提取值</th>
+                        <th class="py-2 px-3 text-left w-64">比对分析</th>
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y divide-zinc-100">
+                      <tr v-for="(r, ri) in a.result.rows" :key="ri" :class="CON_STATUS[r.status]?.row">
+                        <td class="py-2 px-3 font-medium text-zinc-800">{{ r.dimension }}</td>
+                        <td class="py-2 px-3">
+                          <span class="badge" :class="CON_STATUS[r.status]?.cls">{{ CON_STATUS[r.status]?.label || r.status }}</span>
+                        </td>
+                        <td class="py-2 px-3 space-y-0.5 text-zinc-700">
+                          <div v-for="(v, vi) in (r.values || [])" :key="vi">
+                            <span class="text-zinc-400">{{ CARRIER_ROLE_MAP[v.role] || v.role }}：</span>
+                            <span class="font-mono">{{ v.value || '未提及' }}</span>
+                            <span v-if="v.location" class="text-[10px] text-zinc-400 ml-1">[{{ v.location }}]</span>
+                          </div>
+                        </td>
+                        <td class="py-2 px-3 text-zinc-600 leading-relaxed">{{ r.analysis || '-' }}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </template>
+
+          <template v-else>
 
           <!-- 单号合并一键输出（说明书 + 标签 Word 报告与高亮邮件文字） -->
           <section v-if="orderDetail.manual.length || orderDetail.label.length" class="panel p-4 space-y-3">
@@ -1059,6 +1161,7 @@
                          @open-pdf="openPdfPreview" @open-chat="openChatDrawer" @open-email="openEmailModal"
                          @unlock-clause="onUnlockClause" @save-rule="openSaveRuleFromResult"></result-view>
           </template>
+          </template>
         </template>
       </div>
 
@@ -1112,18 +1215,25 @@
       <div v-else-if="view === 'prompts'" key="prompts" class="panel max-w-[1160px] mx-auto p-5 space-y-3">
         <div class="flex flex-wrap items-center gap-3">
           <div class="seg-wrap">
-            <button v-for="(n, k) in { manual: '说明书核查提示词', label: '标签核查提示词' }" :key="k" class="seg-btn"
+            <button v-for="(n, k) in { manual: '说明书核查提示词', label: '标签核查提示词', consistency: '跨载体一致性稽核' }" :key="k" class="seg-btn"
                     :class="promptTab === k ? 'seg-btn-on' : 'seg-btn-off'" @click="promptTab = k">{{ n }}</button>
           </div>
           <span v-if="promptData[promptTab]" class="badge"
                 :class="promptData[promptTab].is_default ? 'bg-zinc-100 text-zinc-600 border-zinc-200' : 'bg-amber-50 text-amber-800 border-amber-200'">
             {{ promptData[promptTab].is_default ? '系统默认' : '已自定义' }}
           </span>
+          <span v-if="promptData[promptTab] && promptData[promptTab].schema_locked" class="badge bg-emerald-50 text-emerald-800 border-emerald-200">
+            <ui-icon name="lock" cls="w-3 h-3"></ui-icon>
+            <span>JSON 结构已由后端锁定保护</span>
+          </span>
           <div class="flex-1"></div>
           <button class="btn btn-ghost text-xs" @click="resetPrompt"><ui-icon name="rotate-ccw" cls="w-3.5 h-3.5"></ui-icon><span>恢复默认</span></button>
           <button class="btn btn-primary text-xs" @click="savePrompt">保存修改</button>
         </div>
-        <p class="text-xs text-zinc-500">修改时请保留末尾的 JSON 字段结构（summary / items / clause / status 等），以便正常解析表格与导出报告。</p>
+        <p v-if="promptTab === 'consistency'" class="text-xs text-zinc-500">
+          此处仅开放“角色定位与业务比对规则”编辑；严格的 JSON 输出字段 Schema 由后端代码固定拼接，修改业务规则不会破坏跨载体对照矩阵与 Word 报告导出。
+        </p>
+        <p v-else class="text-xs text-zinc-500">修改时请保留末尾的 JSON 字段结构（summary / items / clause / status 等），以便正常解析表格与导出报告。</p>
         <textarea v-if="promptData[promptTab]" v-model="promptData[promptTab].content" class="inp font-mono text-xs leading-relaxed" style="height: 66vh"></textarea>
       </div>
 
@@ -1250,7 +1360,15 @@
             </div>
 
             <div class="space-y-3">
-              <div v-for="(c, idx) in conForm.carriers" :key="idx" class="rounded-lg border border-zinc-200 bg-zinc-50/40 p-3.5 space-y-2.5">
+              <div v-for="(c, idx) in conForm.carriers" :key="idx"
+                   class="dropzone rounded-lg border p-3.5 space-y-2.5 cursor-default transition-colors"
+                   :class="[
+                     c.dragging ? 'dropzone-active border-dashed border-zinc-900 bg-zinc-100/80' : (conForm.focusedCarrierIdx === idx ? 'border-zinc-400 bg-zinc-50/70' : 'border-zinc-200 bg-zinc-50/40')
+                   ]"
+                   @click="conForm.focusedCarrierIdx = idx"
+                   @dragover.prevent="c.dragging = true; conForm.focusedCarrierIdx = idx"
+                   @dragleave.prevent="c.dragging = false"
+                   @drop.prevent="onCarrierDrop(c, idx, $event)">
                 <div class="flex flex-wrap items-center gap-2">
                   <span class="text-xs font-mono text-zinc-400 w-5">#{{ idx + 1 }}</span>
                   <div class="sel-wrap w-44">
@@ -1268,12 +1386,22 @@
                     <ui-icon :name="fileIcon(c.file.type)" cls="w-3.5 h-3.5 text-zinc-400"></ui-icon>
                     <span class="truncate font-medium text-zinc-800" :title="c.file.name">{{ c.file.name }}</span>
                     <span class="text-zinc-400 num shrink-0">{{ fileDesc(c.file) }}</span>
-                    <button type="button" class="text-zinc-400 hover:text-red-600 p-0.5" title="清除文件" @click="c.file = null; c.range = ''; c.selectedLangs = []">
+                    <button v-if="c.file.type === 'pdf'" type="button"
+                            class="btn btn-ghost !h-7 !py-0 !px-2 text-[11px] shrink-0"
+                            title="无需跑 AI 核查，直接预览 PDF 并使用电子卡尺测量字高/图标高度"
+                            @click.stop="openFilePdfPreview(c.file, 1)">
+                      <ui-icon name="ruler" cls="w-3 h-3"></ui-icon>
+                      <span>预览/测字高</span>
+                    </button>
+                    <button type="button" class="text-zinc-400 hover:text-red-600 p-0.5" title="清除文件" @click.stop="c.file = null; c.range = ''; c.selectedLangs = []">
                       <ui-icon name="x" cls="w-3.5 h-3.5"></ui-icon>
                     </button>
                   </div>
-                  <span v-else class="text-xs text-zinc-400 flex-1">未上传文件（也可直接在下方粘贴文字）</span>
-                  <button v-if="conForm.carriers.length > 2" type="button" class="text-zinc-400 hover:text-red-600 p-1" title="移除载体" @click="removeCarrier(idx)">
+                  <span v-else class="text-xs text-zinc-400 flex-1">
+                    {{ c.dragging ? '松开以上传到此载体…' : '拖拽文件到此卡片上传，或点选此卡片后 Ctrl+V 粘贴截图' }}
+                  </span>
+                  <span v-if="conForm.focusedCarrierIdx === idx" class="badge bg-zinc-900 text-white border-zinc-900 text-[10px]">Ctrl+V 目标</span>
+                  <button v-if="conForm.carriers.length > 2" type="button" class="text-zinc-400 hover:text-red-600 p-1" title="移除载体" @click.stop="removeCarrier(idx)">
                     <ui-icon name="trash" cls="w-3.5 h-3.5"></ui-icon>
                   </button>
                 </div>
@@ -1292,6 +1420,7 @@
 
                 <div class="pl-7">
                   <textarea class="inp text-xs font-mono leading-relaxed min-h-[54px]" v-model="c.manual_text"
+                            @focus="conForm.focusedCarrierIdx = idx"
                             :placeholder="'可选：补充/粘贴' + CARRIER_ROLE_MAP[c.role] + '核对文字（纯文本模式下上传纯图片铭牌时必填）'"></textarea>
                 </div>
               </div>
@@ -1302,7 +1431,7 @@
           <section class="panel w-full xl:w-[360px] shrink-0 p-5 space-y-4">
             <h2 class="text-[13.5px] font-semibold text-zinc-900">稽核配置</h2>
             <div>
-              <label class="text-xs font-medium text-zinc-600">单号（选填）</label>
+              <label class="text-xs font-medium text-zinc-600">单号（选填，填写后自动归入单号管理）</label>
               <input class="inp mt-1 font-mono" v-model="conForm.order_no" placeholder="如 CZHL2611019425SP">
             </div>
             <div>
@@ -1323,10 +1452,25 @@
               </div>
             </div>
             <div>
+              <div class="flex items-center justify-between mb-1.5">
+                <label class="text-xs font-medium text-zinc-600">默认比对维度（可勾选/取消）</label>
+                <button type="button" class="text-[11px] text-zinc-400 hover:text-zinc-800 underline underline-offset-2" @click="selectAllConDims">全选</button>
+              </div>
+              <div class="flex flex-wrap gap-1.5">
+                <button v-for="d in CONSISTENCY_DIMS" :key="d.key" type="button"
+                        @click="toggleConDim(d.key)"
+                        class="px-2 py-1 rounded-md border text-[11px] transition-colors flex items-center gap-1"
+                        :class="conForm.dimensions.includes(d.key) ? 'bg-zinc-900 text-white border-zinc-900' : 'bg-zinc-50 text-zinc-500 border-zinc-200 hover:border-zinc-400'">
+                  <ui-icon :name="conForm.dimensions.includes(d.key) ? 'check' : 'plus'" cls="w-3 h-3"></ui-icon>
+                  <span>{{ d.label }}</span>
+                </button>
+              </div>
+            </div>
+            <div>
               <label class="text-xs font-medium text-zinc-600">自定义增补比对维度（可选）</label>
               <textarea class="inp mt-1 text-xs min-h-[56px]" v-model="conForm.custom_fields_text"
                         placeholder="逗号或换行分隔，如：轮胎气压，折叠尺寸，净重毛重"></textarea>
-              <div class="text-[11px] text-zinc-400 mt-1">默认覆盖 8 大必查维度：型号、最大载重、电气动力参数、年龄/等级、标准号年份、制造商、进口商/欧代/英代、关键警告值与扭矩。</div>
+              <div class="text-[11px] text-zinc-400 mt-1">已选 {{ conForm.dimensions.length }} / {{ CONSISTENCY_DIMS.length }} 个默认维度；审纯机械产品可一键取消“电气与动力参数”。</div>
             </div>
             <button class="btn btn-primary w-full !py-2.5 text-[13.5px]" :disabled="conForm.loading" @click="runConsistencyAudit">
               <span v-if="conForm.loading" class="w-3.5 h-3.5 border-[1.5px] border-white/30 border-t-white rounded-full animate-spin"></span>
@@ -1476,197 +1620,6 @@
         </section>
       </div>
 
-      <!-- ================= VLM 视觉专项审图 ================= -->
-      <div v-else-if="view === 'visual'" key="visual" class="max-w-[1440px] mx-auto space-y-5">
-        <div v-if="isDeepSeekTextOnly" class="rounded-lg border border-red-200 bg-red-50/70 p-4 flex items-start gap-2.5 text-xs text-red-800">
-          <ui-icon name="alert-triangle" cls="w-4 h-4 text-red-600 mt-0.5 shrink-0"></ui-icon>
-          <div class="leading-relaxed">
-            <div class="font-semibold">当前激活的是纯文本模型，无法运行 VLM 视觉审图</div>
-            <div>VLM 视觉审图需要多模态视觉模型，请先在顶栏切换支持视觉的模型（如通过 Magpie 路由的 Gemini / GPT-4o / Claude），或在【API 配置】中取消“纯文本/无视觉”开关。</div>
-          </div>
-        </div>
-
-        <div class="flex flex-col xl:flex-row gap-5 items-start">
-          <section class="panel flex-1 w-full p-5 space-y-4">
-            <div>
-              <h2 class="text-[13.5px] font-semibold text-zinc-900">高清铭牌 / 象形图 / 图解 PDF 上传</h2>
-              <p class="text-xs text-zinc-400 mt-0.5">支持上传铭牌/警告贴纸图片（JPG/PNG/WEBP）或指定 PDF 页码（默认 190 DPI · 长边 ≤ 2048px · 单次最多 8 页/张）</p>
-            </div>
-            <label class="dropzone block border border-dashed rounded-lg px-4 text-center cursor-pointer"
-                   :class="[visForm.files.length ? 'py-6' : 'py-10', visForm.dragging ? 'dropzone-active border-zinc-900 bg-zinc-100/70' : 'border-zinc-300 bg-zinc-50/50 hover:border-zinc-400']"
-                   @dragover.prevent="visForm.dragging = true" @dragleave.prevent="visForm.dragging = false" @drop.prevent="onVisDrop">
-              <input type="file" multiple class="hidden" accept=".pdf,.png,.jpg,.jpeg,.webp" @change="onVisPick">
-              <div class="dropzone-icon w-9 h-9 rounded-full bg-white border border-zinc-200 mx-auto mb-2 flex items-center justify-center text-zinc-600">
-                <ui-icon name="scan" cls="w-4 h-4"></ui-icon>
-              </div>
-              <div class="text-[13px] font-medium text-zinc-700">{{ visForm.uploading ? '正在读取文件…' : '拖拽铭牌照片或含图标/爆炸图 PDF 至此，或点击选择' }}</div>
-              <div class="text-xs text-zinc-400 mt-1">PDF 请在下方填写仅包含图解、爆炸图或安全图标的页码范围（≤ 8 页）</div>
-            </label>
-
-            <div v-if="visForm.files.length" class="border border-zinc-200 rounded-md divide-y divide-zinc-100">
-              <div v-for="(f, i) in visForm.files" :key="f.id" class="px-3 py-2.5 text-xs flex flex-wrap items-center gap-3">
-                <ui-icon :name="fileIcon(f.type)" cls="w-4 h-4 text-zinc-400"></ui-icon>
-                <div class="min-w-0 flex-1">
-                  <div class="truncate font-medium text-zinc-800">{{ f.name }}</div>
-                  <div class="text-zinc-400 num">{{ fileDesc(f) }} · {{ fmtSize(f.size) }}</div>
-                </div>
-                <template v-if="f.type === 'pdf'">
-                  <input class="inp !w-44 !py-1 text-xs font-mono" v-model="f.range" placeholder="页码，如 2, 4-6（≤8页）">
-                  <span class="text-xs num" :class="(rangeInfo(f).error || rangeInfo(f).count > 8) ? 'text-red-600' : 'text-zinc-500'">
-                    {{ rangeInfo(f).error || (rangeInfo(f).count + ' 页') }}
-                  </span>
-                </template>
-                <button type="button" class="text-zinc-400 hover:text-red-600 p-1" @click="visForm.files.splice(i, 1)">
-                  <ui-icon name="x" cls="w-3.5 h-3.5"></ui-icon>
-                </button>
-              </div>
-            </div>
-
-            <div>
-              <label class="text-xs font-medium text-zinc-700">待核对正文步骤 / 引用编号（可选）</label>
-              <textarea class="inp mt-1 text-xs font-mono leading-relaxed min-h-[72px]" v-model="visForm.reference_text"
-                        placeholder="粘贴正文步骤中引用的图号与零件编号（如：Step 3: Tighten bolt B on Fig. 2 to 8 Nm），用于精准抓出图文编号错漏"></textarea>
-            </div>
-          </section>
-
-          <section class="panel w-full xl:w-[376px] shrink-0 p-5 space-y-4">
-            <h2 class="text-[13.5px] font-semibold text-zinc-900">审图配置</h2>
-            <div>
-              <label class="text-xs font-medium text-zinc-600">单号（选填）</label>
-              <input class="inp mt-1 font-mono" v-model="visForm.order_no" placeholder="如 CZHL2611019425SP">
-            </div>
-            <div>
-              <label class="text-xs font-medium text-zinc-600">样品型号 / 项目名称</label>
-              <input class="inp mt-1" v-model="visForm.project" placeholder="如 EPAC 电动助力车 X20 铭牌">
-            </div>
-            <div class="space-y-2">
-              <div class="text-xs font-medium text-zinc-700">四大专项核查维度</div>
-              <label v-for="d in VISUAL_DIMS" :key="d.k"
-                     class="flex items-start gap-2.5 p-2.5 rounded-md border cursor-pointer transition-colors"
-                     :class="visForm.dimensions.includes(d.k) ? 'border-zinc-900 bg-zinc-50/80' : 'border-zinc-200 hover:border-zinc-300'">
-                <input type="checkbox" class="mt-0.5" :checked="visForm.dimensions.includes(d.k)" @change="toggleVisDim(d.k)">
-                <div class="text-xs min-w-0">
-                  <div class="font-medium text-zinc-900">{{ d.label }}</div>
-                  <div class="text-[11px] text-zinc-500 mt-0.5">{{ d.desc }}</div>
-                </div>
-              </label>
-            </div>
-            <div class="rounded-md bg-blue-50/70 border border-blue-200 p-2.5 text-[11px] text-blue-900 leading-relaxed">
-              ⚠️ 防幻觉物理尺寸红线：无标尺照片严禁估算毫米级尺寸；CE ≥ 5mm、字高 ≥ 2.4mm 等要求将自动标注为 <b>需人工实测</b>。
-            </div>
-            <button class="btn btn-primary w-full !py-2.5 text-[13.5px]" :disabled="visForm.loading || isDeepSeekTextOnly" @click="runVisualAudit">
-              <span v-if="visForm.loading" class="w-3.5 h-3.5 border-[1.5px] border-white/30 border-t-white rounded-full animate-spin"></span>
-              <span>{{ visForm.loading ? 'VLM 高清审图中…' : '开始 VLM 视觉审图' }}</span>
-            </button>
-            <div v-if="visForm.error" class="rounded-md bg-red-50 border border-red-200 p-2.5 text-xs text-red-700 leading-relaxed">{{ visForm.error }}</div>
-          </section>
-        </div>
-
-        <!-- 视觉审图结果卡片 -->
-        <section v-if="visForm.result" class="panel p-5 space-y-4 reveal-in">
-          <div class="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <div class="flex items-center gap-2">
-                <h3 class="text-[15px] font-semibold text-zinc-950">VLM 专项视觉审图结果</h3>
-                <span v-if="visForm.result.order_no" class="badge bg-zinc-100 text-zinc-800 border-zinc-200 font-mono">{{ visForm.result.order_no }}</span>
-              </div>
-              <div class="text-xs text-zinc-500 mt-1 num">{{ visForm.result.project || '未填型号' }} · <span class="font-mono">{{ visForm.result.model }}</span> · {{ visForm.result.created_at }}</div>
-            </div>
-            <div class="flex items-center gap-2">
-              <button class="btn btn-ghost text-xs" @click="copyVisMarkdown">
-                <ui-icon name="copy" cls="w-3.5 h-3.5"></ui-icon><span>复制 Markdown</span>
-              </button>
-              <a class="btn btn-primary text-xs" :href="'/api/visual/audits/' + visForm.result.id + '/export'">
-                <ui-icon name="download" cls="w-3.5 h-3.5"></ui-icon><span>导出 Word 报告</span>
-              </a>
-            </div>
-          </div>
-
-          <div class="grid grid-cols-5 border border-zinc-200 rounded-lg overflow-hidden divide-x divide-zinc-200 bg-white text-left">
-            <div class="py-2.5 px-4"><div class="text-xs text-zinc-500">总发现项</div><div class="text-xl font-semibold num text-zinc-900">{{ visCounts.total }}</div></div>
-            <div class="py-2.5 px-4"><div class="text-xs text-zinc-500">符合</div><div class="text-xl font-semibold num" :class="visCounts.pass ? 'text-emerald-700' : 'text-zinc-400'">{{ visCounts.pass }}</div></div>
-            <div class="py-2.5 px-4"><div class="text-xs text-zinc-500">缺失/不符</div><div class="text-xl font-semibold num" :class="visCounts.fail ? 'text-red-700' : 'text-zinc-400'">{{ visCounts.fail }}</div></div>
-            <div class="py-2.5 px-4"><div class="text-xs text-zinc-500">风险提示</div><div class="text-xl font-semibold num" :class="visCounts.warning ? 'text-amber-700' : 'text-zinc-400'">{{ visCounts.warning }}</div></div>
-            <div class="py-2.5 px-4"><div class="text-xs text-zinc-500">需人工实测</div><div class="text-xl font-semibold num" :class="visCounts.manual ? 'text-blue-700' : 'text-zinc-400'">{{ visCounts.manual }}</div></div>
-          </div>
-
-          <div v-if="visForm.result.result && visForm.result.result.summary && visForm.result.result.summary.overall_comment"
-               class="border-l-2 border-zinc-900 bg-zinc-50/80 px-3.5 py-2.5 text-[13px] text-zinc-700 leading-relaxed">
-            <span class="font-semibold text-zinc-900">审图总结：</span>{{ visForm.result.result.summary.overall_comment }}
-          </div>
-
-          <div v-if="visGrouped.length" class="space-y-4">
-            <div v-for="grp in visGrouped" :key="grp.k" class="space-y-2">
-              <h4 class="text-xs font-semibold text-zinc-700 flex items-center gap-2">
-                <span>{{ grp.label }}</span>
-                <span class="text-zinc-400 font-normal num">{{ grp.items.length }} 项</span>
-              </h4>
-              <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <div v-for="(f, fi) in grp.items" :key="fi" class="rounded-lg border p-3.5 bg-white space-y-1.5 text-xs"
-                     :class="f.status === 'FAIL' ? 'border-l-[3px] border-l-red-600 border-red-200'
-                            : f.status === 'WARNING' ? 'border-l-[3px] border-l-amber-500 border-amber-200'
-                            : f.status === 'MANUAL_VERIFY' ? 'border-l-[3px] border-l-blue-600 border-blue-200'
-                            : 'border-l-[3px] border-l-emerald-600 border-zinc-200'">
-                  <div class="flex flex-wrap items-center gap-2">
-                    <span class="badge" :class="(VISUAL_STATUS[f.status] || VISUAL_STATUS.WARNING).cls">
-                      <span class="w-1.5 h-1.5 rounded-full" :class="(VISUAL_STATUS[f.status] || VISUAL_STATUS.WARNING).dot"></span>
-                      {{ (VISUAL_STATUS[f.status] || VISUAL_STATUS.WARNING).label }}
-                    </span>
-                    <span class="font-semibold text-zinc-900">{{ f.item }}</span>
-                    <span v-if="f.location" class="font-mono text-[11px] text-zinc-400">{{ f.location }}</span>
-                  </div>
-                  <div class="text-zinc-700 leading-relaxed whitespace-pre-wrap">{{ f.detail }}</div>
-                  <div v-if="f.physical_size_note" class="rounded bg-blue-50/70 border border-blue-200 px-2 py-1 text-[11px] text-blue-900 font-medium">{{ f.physical_size_note }}</div>
-                  <div v-if="f.suggestion" class="text-[11px] text-zinc-500">建议：{{ f.suggestion }}</div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <!-- 历史视觉审图记录 -->
-        <section class="panel overflow-hidden">
-          <div class="p-4 border-b border-zinc-200/80 flex flex-wrap items-center gap-2.5">
-            <h3 class="text-[13.5px] font-semibold text-zinc-900">历史视觉审图记录</h3>
-            <div class="flex-1"></div>
-            <input class="inp !w-64 !py-1 text-xs" v-model="visQuery" placeholder="搜索单号、型号或文件名" @keyup.enter="loadVisAudits">
-            <button class="btn btn-ghost !py-1 !px-2.5 text-xs" @click="loadVisAudits">搜索</button>
-          </div>
-          <div class="overflow-x-auto">
-            <table class="w-full text-[13px] min-w-[740px]">
-              <thead class="bg-zinc-50 border-b border-zinc-200 text-xs text-zinc-500 font-medium"><tr>
-                <th class="py-2 px-4 text-left w-40">时间</th>
-                <th class="py-2 px-3 text-left w-36">单号</th>
-                <th class="py-2 px-3 text-left">样品 / 文件</th>
-                <th class="py-2 px-3 text-right w-20">缺失</th>
-                <th class="py-2 px-3 text-right w-20">风险</th>
-                <th class="py-2 px-3 text-right w-24">需实测</th>
-                <th class="py-2 px-4 text-right w-40">操作</th>
-              </tr></thead>
-              <tbody class="divide-y divide-zinc-100">
-                <tr v-for="a in visAudits" :key="a.id" class="hover:bg-zinc-50/70">
-                  <td class="py-2 px-4 text-xs text-zinc-500 num">{{ a.created_at }}</td>
-                  <td class="py-2 px-3 font-mono text-xs">{{ a.order_no || '-' }}</td>
-                  <td class="py-2 px-3 text-xs">
-                    <div class="text-zinc-900 font-medium">{{ a.project || '-' }}</div>
-                    <div class="text-zinc-400">{{ (a.files || []).map(x => x.name).join('、') }}</div>
-                  </td>
-                  <td class="py-2 px-3 text-right num font-semibold" :class="a.fail_count ? 'text-red-700' : 'text-zinc-300'">{{ a.fail_count }}</td>
-                  <td class="py-2 px-3 text-right num font-semibold" :class="a.warning_count ? 'text-amber-700' : 'text-zinc-300'">{{ a.warning_count }}</td>
-                  <td class="py-2 px-3 text-right num font-semibold" :class="a.manual_verify_count ? 'text-blue-700' : 'text-zinc-300'">{{ a.manual_verify_count }}</td>
-                  <td class="py-2 px-4 text-right space-x-1 whitespace-nowrap">
-                    <button class="btn btn-ghost !py-1 !px-2 text-xs" @click="openVisAudit(a)">查看</button>
-                    <a class="btn btn-ghost !py-1 !px-2 text-xs" :href="'/api/visual/audits/' + a.id + '/export'">Word</a>
-                    <button class="btn btn-danger !py-1 !px-2 text-xs" @click="delVisAudit(a)">删除</button>
-                  </td>
-                </tr>
-                <tr v-if="!visAudits.length"><td colspan="7" class="py-10 text-center text-xs text-zinc-400">暂无 VLM 视觉审图记录</td></tr>
-              </tbody>
-            </table>
-          </div>
-        </section>
-      </div>
-
       <!-- ================= 判标先例库（Few-Shot 记忆库） ================= -->
       <div v-else-if="view === 'feedback'" key="feedback" class="max-w-[1440px] mx-auto space-y-4">
         <div class="panel overflow-hidden">
@@ -1687,9 +1640,14 @@
             <a class="btn btn-ghost text-xs" href="/api/feedback-rules/export">
               <ui-icon name="download" cls="w-3.5 h-3.5"></ui-icon><span>导出 JSON</span>
             </a>
-            <label class="btn btn-ghost text-xs cursor-pointer">
+            <label class="btn btn-ghost text-xs cursor-pointer transition-colors"
+                   :class="fbDragging ? '!border-zinc-900 !border-dashed !bg-zinc-100' : ''"
+                   @dragover.prevent="fbDragging = true"
+                   @dragleave.prevent="fbDragging = false"
+                   @drop.prevent="onFbJsonDrop"
+                   title="点击选择或直接拖入 JSON 文件导入先例">
               <input type="file" class="hidden" accept=".json" @change="importFbRulesJson">
-              <ui-icon name="upload" cls="w-3.5 h-3.5"></ui-icon><span>导入 JSON</span>
+              <ui-icon name="upload" cls="w-3.5 h-3.5"></ui-icon><span>{{ fbDragging ? '松开导入 JSON' : '导入 JSON' }}</span>
             </label>
             <button class="btn btn-primary text-xs" @click="openFbModal(null)">
               <ui-icon name="plus" cls="w-3.5 h-3.5"></ui-icon><span>新增先例</span>
@@ -1888,14 +1846,20 @@
   </div>
   </transition>
 
-  <!-- 模块 4：PDF 原页高清预览抽屉 -->
+  <!-- 模块 4：PDF 原页高清预览与电子物理卡尺测距抽屉 -->
   <transition name="drawer">
   <div v-if="pdfDrawer.open" class="fixed inset-0 bg-zinc-950/30 z-50 flex justify-end" @click.self="pdfDrawer.open = false">
-    <aside class="drawer-panel w-full max-w-[640px] h-full bg-white border-l border-zinc-200 shadow-2xl flex flex-col">
+    <aside class="drawer-panel w-full max-w-[780px] h-full bg-white border-l border-zinc-200 shadow-2xl flex flex-col">
       <div class="px-4 py-3 border-b border-zinc-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div class="flex items-center gap-2 min-w-0">
-          <ui-icon name="eye" cls="w-4 h-4 text-zinc-700"></ui-icon>
+          <ui-icon name="ruler" cls="w-4 h-4 text-zinc-700"></ui-icon>
           <span class="text-sm font-semibold text-zinc-900 truncate">{{ pdfDrawer.fileName }}</span>
+          <span v-if="pdfDrawer.pageMeta" class="badge bg-zinc-100 text-zinc-600 border-zinc-200 font-mono num shrink-0">
+            {{ pdfDrawer.pageMeta.width_mm }} × {{ pdfDrawer.pageMeta.height_mm }} mm
+          </span>
+          <span v-if="pdfDrawer.cropBox" class="badge bg-blue-50 text-blue-700 border-blue-200 font-mono num shrink-0">
+            局部放大 {{ pdfDrawer.cropBox.width_mm }} × {{ pdfDrawer.cropBox.height_mm }} mm
+          </span>
           <select v-if="pdfDrawer.files.length > 1" class="inp !w-auto !py-0.5 text-xs" :value="pdfDrawer.activeFileId" @change="switchPdfFile($event.target.value)">
             <option v-for="f in pdfDrawer.files" :key="f.id" :value="f.id">{{ f.name }}</option>
           </select>
@@ -1905,6 +1869,7 @@
         </button>
       </div>
 
+      <!-- 翻页 / 缩放 / 工具模式 -->
       <div class="px-4 py-2 border-b border-zinc-200 bg-zinc-50 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
         <div class="flex items-center gap-1.5">
           <button class="btn btn-ghost !py-1 !px-2 text-xs" :disabled="pdfDrawer.page <= 1" @click="stepPdfPage(-1)">
@@ -1915,35 +1880,134 @@
             <span>下一页</span><ui-icon name="chevron-right" cls="w-3.5 h-3.5"></ui-icon>
           </button>
         </div>
+
+        <div class="seg-wrap">
+          <button type="button" class="seg-btn !py-1 !px-2.5 text-[11px]"
+                  :class="pdfDrawer.tool === 'pan' ? 'seg-btn-on' : 'seg-btn-off'"
+                  @click="pdfDrawer.tool = 'pan'">浏览</button>
+          <button type="button" class="seg-btn !py-1 !px-2.5 text-[11px]"
+                  :class="pdfDrawer.tool === 'zoom_crop' ? 'seg-btn-on' : 'seg-btn-off'"
+                  @click="pdfDrawer.tool = 'zoom_crop'">框选放大</button>
+          <button type="button" class="seg-btn !py-1 !px-2.5 text-[11px]"
+                  :class="pdfDrawer.tool === 'measure' ? 'seg-btn-on' : 'seg-btn-off'"
+                  @click="pdfDrawer.tool = 'measure'">拉框测距</button>
+        </div>
+
         <div class="flex items-center gap-1.5">
+          <button v-if="pdfDrawer.cropBox" type="button" class="btn btn-ghost !py-1 !px-2 text-[11px]" @click="resetPdfCrop">还原整页</button>
           <button class="btn btn-ghost !p-1" :disabled="pdfDrawer.zoom <= 60" @click="pdfDrawer.zoom = Math.max(60, pdfDrawer.zoom - 20)" title="缩小">
             <ui-icon name="zoom-out" cls="w-3.5 h-3.5"></ui-icon>
           </button>
           <span class="font-mono w-10 text-center text-zinc-600 num">{{ pdfDrawer.zoom }}%</span>
-          <button class="btn btn-ghost !p-1" :disabled="pdfDrawer.zoom >= 220" @click="pdfDrawer.zoom = Math.min(220, pdfDrawer.zoom + 20)" title="放大">
+          <button class="btn btn-ghost !p-1" :disabled="pdfDrawer.zoom >= 260" @click="pdfDrawer.zoom = Math.min(260, pdfDrawer.zoom + 20)" title="放大">
             <ui-icon name="zoom-in" cls="w-3.5 h-3.5"></ui-icon>
           </button>
         </div>
       </div>
 
-      <div v-if="pdfDrawer.highlightQuery" class="px-4 py-1.5 border-b border-red-200/80 bg-red-50/60 text-[11px] text-red-700 flex items-center justify-between gap-2 shrink-0">
+      <!-- 图纸比例与工程防呆栏 -->
+      <div class="px-4 py-2 border-b border-zinc-200/80 bg-white flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0">
+        <div class="flex flex-wrap items-center gap-1.5">
+          <span class="text-zinc-500 font-medium">图纸比例：</span>
+          <button v-for="sc in [{k:'1',l:'1:1 默认'},{k:'2',l:'1:2'},{k:'5',l:'1:5'},{k:'10',l:'1:10'}]" :key="sc.k"
+                  type="button" @click="setPdfScale(sc.k)"
+                  class="px-2 py-0.5 rounded border font-mono transition-colors"
+                  :class="pdfDrawer.scalePreset === sc.k ? 'bg-zinc-900 text-white border-zinc-900' : 'bg-zinc-50 text-zinc-600 border-zinc-200 hover:border-zinc-400'">
+            {{ sc.l }}
+          </button>
+          <label class="inline-flex items-center gap-1 ml-1 text-zinc-500">
+            <span>自定义×</span>
+            <input type="number" min="0.01" step="0.1" class="inp !w-16 !h-6 !py-0 !px-1.5 font-mono text-[11px]"
+                   v-model="pdfDrawer.customScale"
+                   @focus="pdfDrawer.scalePreset = 'custom'"
+                   @input="pdfDrawer.scalePreset = 'custom'; recalcPdfMeasurements()">
+          </label>
+        </div>
+        <div class="flex items-center gap-2">
+          <span class="text-zinc-400">参考：<b class="text-zinc-700">CE 标志 ≥ 5.0 mm</b></span>
+          <button v-if="pdfDrawer.measurements.length" type="button" class="text-red-600 hover:text-red-800 underline" @click="clearPdfMeasurements">
+            清空标尺 ({{ pdfDrawer.measurements.length }})
+          </button>
+        </div>
+      </div>
+
+      <div class="px-4 py-1.5 border-b border-amber-200/70 bg-amber-50/60 text-[11px] text-amber-900 shrink-0">
+        基于 PDF 物理页面框换算（支持文字转曲稿）；若设计稿非 1:1 导出请切换对应比例；纯拍照图片无物理尺寸请实物卡尺复核。
+      </div>
+
+      <div v-if="pdfDrawer.highlightQuery && !pdfDrawer.cropBox" class="px-4 py-1.5 border-b border-red-200/80 bg-red-50/60 text-[11px] text-red-700 flex items-center justify-between gap-2 shrink-0">
         <span class="truncate">红框定位：<b class="font-mono">{{ pdfDrawer.highlightQuery }}</b></span>
-        <button class="text-red-500 hover:text-red-800 underline shrink-0" @click="pdfDrawer.highlightQuery = ''; loadPdfPage()">清除高亮</button>
+        <button class="text-red-500 hover:text-red-800 underline shrink-0" @click="pdfDrawer.highlightQuery = ''; loadPdfPage(true)">清除高亮</button>
       </div>
 
       <div class="flex-1 overflow-auto p-4 bg-zinc-100/70 flex flex-col items-center">
         <div v-if="pdfDrawer.loading" class="w-full max-w-md py-16 text-center text-xs text-zinc-500 space-y-2">
           <div class="w-5 h-5 border-2 border-zinc-300 border-t-zinc-800 rounded-full animate-spin mx-auto"></div>
-          <div>正在高清渲染第 {{ pdfDrawer.page }} 页…</div>
+          <div>{{ pdfDrawer.cropBox ? '正在超清渲染局部区域…' : '正在高清渲染第 ' + pdfDrawer.page + ' 页…' }}</div>
         </div>
         <div v-if="pdfDrawer.error" class="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-700 max-w-md">{{ pdfDrawer.error }}</div>
-        <img v-show="!pdfDrawer.loading && !pdfDrawer.error && pdfDrawer.imgUrl"
-             :src="pdfDrawer.imgUrl"
-             :style="{ width: pdfDrawer.zoom + '%', maxWidth: 'none' }"
-             class="rounded border border-zinc-200 shadow-sm bg-white"
-             @load="pdfDrawer.loading = false"
-             @error="onPdfImgError"
-             :alt="'PDF 第 ' + pdfDrawer.page + ' 页'">
+
+        <div v-show="!pdfDrawer.loading && !pdfDrawer.error && pdfDrawer.imgUrl"
+             class="relative inline-block select-none"
+             :style="{ width: pdfDrawer.zoom + '%', maxWidth: 'none' }">
+          <img ref="pdfImgRef"
+               :src="pdfDrawer.imgUrl"
+               class="block w-full h-auto rounded border border-zinc-200 shadow-sm bg-white pointer-events-none"
+               draggable="false"
+               @load="pdfDrawer.loading = false"
+               @error="onPdfImgError"
+               :alt="'PDF 第 ' + pdfDrawer.page + ' 页'">
+
+          <!-- 交互式拉框层（框选放大 / 电子卡尺测距） -->
+          <div class="absolute inset-0"
+               :class="pdfDrawer.tool === 'pan' ? 'pointer-events-none' : 'cursor-crosshair'"
+               @mousedown="onPdfOverlayDown"
+               @mousemove="onPdfOverlayMove"
+               @mouseup="onPdfOverlayUp"
+               @mouseleave="onPdfOverlayUp">
+            <!-- 已保存的测量标尺 -->
+            <div v-for="(m, idx) in pdfDrawer.measurements" :key="m.id"
+                 class="absolute border-2 border-red-600 bg-red-500/15 pointer-events-none"
+                 :style="{ left: (m.x0 * 100) + '%', top: (m.y0 * 100) + '%', width: ((m.x1 - m.x0) * 100) + '%', height: ((m.y1 - m.y0) * 100) + '%' }">
+              <span class="absolute -top-5 left-0 whitespace-nowrap rounded bg-red-600 px-1.5 py-0.5 text-[10px] font-mono text-white shadow num">
+                #{{ idx + 1 }} 宽 {{ m.w_mm.toFixed(2) }} × 高 {{ m.h_mm.toFixed(2) }} mm
+              </span>
+            </div>
+
+            <!-- 正在拖拽的实时选框 -->
+            <div v-if="pdfDrawer.activeDrag"
+                 class="absolute border-2 pointer-events-none"
+                 :class="pdfDrawer.tool === 'zoom_crop' ? 'border-blue-600 bg-blue-500/15 border-dashed' : 'border-emerald-600 bg-emerald-500/15'"
+                 :style="{
+                   left: (pdfDrawer.activeDrag.x0 * 100) + '%',
+                   top: (pdfDrawer.activeDrag.y0 * 100) + '%',
+                   width: ((pdfDrawer.activeDrag.x1 - pdfDrawer.activeDrag.x0) * 100) + '%',
+                   height: ((pdfDrawer.activeDrag.y1 - pdfDrawer.activeDrag.y0) * 100) + '%'
+                 }">
+              <span v-if="pdfDrawer.tool === 'measure'"
+                    class="absolute -top-5 left-0 whitespace-nowrap rounded bg-emerald-700 px-1.5 py-0.5 text-[10px] font-mono text-white shadow num">
+                宽 {{ pdfDrawer.activeDrag.w_mm.toFixed(2) }} mm × 高 {{ pdfDrawer.activeDrag.h_mm.toFixed(2) }} mm
+              </span>
+              <span v-else
+                    class="absolute -top-5 left-0 whitespace-nowrap rounded bg-blue-700 px-1.5 py-0.5 text-[10px] font-mono text-white shadow">
+                松开即超清放大该区域
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 底部测量记录列表 -->
+      <div v-if="pdfDrawer.measurements.length" class="px-4 py-2.5 border-t border-zinc-200 bg-zinc-50 max-h-36 overflow-auto shrink-0">
+        <div class="text-[11px] font-medium text-zinc-700 mb-1.5">已测量尺寸（当前倍率 ×{{ pdfScaleFactor }}）：</div>
+        <div class="flex flex-wrap gap-2">
+          <div v-for="(m, idx) in pdfDrawer.measurements" :key="m.id"
+               class="inline-flex items-center gap-1.5 rounded border border-red-200 bg-white px-2.5 py-1 text-[11px] font-mono num text-zinc-800">
+            <span class="text-red-600 font-semibold">#{{ idx + 1 }}</span>
+            <span>宽 {{ m.w_mm.toFixed(2) }} mm × 高 {{ m.h_mm.toFixed(2) }} mm</span>
+            <span v-if="m.h_mm < 5.0" class="text-[10px] text-amber-700">(&lt;5mm)</span>
+          </div>
+        </div>
       </div>
     </aside>
   </div>
@@ -2072,15 +2136,24 @@
         <button class="text-zinc-400 hover:text-zinc-700 p-1 rounded" @click="imp8001.open = false"><ui-icon name="x" cls="w-4 h-4"></ui-icon></button>
       </div>
       <div class="p-5 overflow-auto flex-1 space-y-4 text-xs">
-        <div class="flex flex-wrap items-center gap-3">
-          <label class="btn btn-primary cursor-pointer text-xs">
+        <label class="dropzone flex flex-wrap items-center justify-between gap-3 rounded-lg border border-dashed px-4 py-3 cursor-pointer"
+               :class="imp8001.dragging ? 'dropzone-active border-zinc-900 bg-zinc-100/80' : 'border-zinc-300 bg-zinc-50/60 hover:border-zinc-400'"
+               @dragover.prevent="imp8001.dragging = true"
+               @dragleave.prevent="imp8001.dragging = false"
+               @drop.prevent="onImp8001Drop">
+          <div class="flex items-center gap-2.5">
             <input type="file" class="hidden" accept=".zip,.json" @change="onImp8001FilePick">
-            <ui-icon name="upload" cls="w-3.5 h-3.5"></ui-icon>
-            <span>{{ imp8001.uploading ? '解析快照中…' : (imp8001.documents.length ? '重新选择快照文件' : '选择 8001 .zip / .json 快照') }}</span>
-          </label>
-          <span v-if="imp8001.sourceFormat" class="badge bg-zinc-100 text-zinc-600 border-zinc-200 font-mono">来源：{{ imp8001.sourceFormat.toUpperCase() }}</span>
-          <span v-if="imp8001Doc" class="text-zinc-500 num">已勾选 <b class="text-zinc-900">{{ imp8001.selectedKeys.length }}</b> / {{ imp8001Doc.total_clauses }} 条</span>
-        </div>
+            <span class="btn btn-primary text-xs pointer-events-none">
+              <ui-icon name="upload" cls="w-3.5 h-3.5"></ui-icon>
+              <span>{{ imp8001.uploading ? '解析快照中…' : (imp8001.documents.length ? '重新选择快照文件' : '拖拽或点击上传 8001 .zip / .json 快照') }}</span>
+            </span>
+            <span class="text-[11px] text-zinc-400">支持直接将快照文件拖入此处</span>
+          </div>
+          <div class="flex items-center gap-2">
+            <span v-if="imp8001.sourceFormat" class="badge bg-zinc-100 text-zinc-600 border-zinc-200 font-mono">来源：{{ imp8001.sourceFormat.toUpperCase() }}</span>
+            <span v-if="imp8001Doc" class="text-zinc-500 num">已勾选 <b class="text-zinc-900">{{ imp8001.selectedKeys.length }}</b> / {{ imp8001Doc.total_clauses }} 条</span>
+          </div>
+        </label>
         <div v-if="imp8001.error" class="rounded-md bg-red-50 border border-red-200 px-3 py-2 text-red-700">{{ imp8001.error }}</div>
 
         <template v-if="imp8001.documents.length">
@@ -2634,6 +2707,6 @@
   </section>
 </script>
 
-<script src="/static/app.js?v=13"></script>
+<script src="/static/app.js?v=14"></script>
 </body>
 </html>

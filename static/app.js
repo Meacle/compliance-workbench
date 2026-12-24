@@ -46,6 +46,7 @@ const ICONS = {
   'shield-alert': '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>',
   'scan': '<path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><line x1="7" y1="12" x2="17" y2="12"/>',
   'lightbulb': '<path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/>',
+  'ruler': '<path d="M21.3 15.3a2.4 2.4 0 0 1 0 3.4l-2.6 2.6a2.4 2.4 0 0 1-3.4 0L2.7 8.7a2.41 2.41 0 0 1 0-3.4l2.6-2.6a2.41 2.41 0 0 1 3.4 0Z"/><path d="m14.5 12.5 2-2"/><path d="m11.5 9.5 2-2"/><path d="m8.5 6.5 2-2"/><path d="m17.5 15.5 2-2"/>',
 };
 
 const UiIcon = {
@@ -712,7 +713,6 @@ const app = createApp({
       { k: 'manual', icon: 'file-text', label: '说明书检查', group: 'work' },
       { k: 'label', icon: 'tag', label: '标签检查', group: 'work' },
       { k: 'consistency', icon: 'link', label: '跨载体稽核', group: 'work' },
-      { k: 'visual', icon: 'scan', label: 'VLM 视觉审图', group: 'work' },
       { k: 'orders', icon: 'clipboard', label: '单号管理', group: 'work' },
       { k: 'standards', icon: 'book', label: '标准库', group: 'sys' },
       { k: 'feedback', icon: 'lightbulb', label: '判标先例库', group: 'sys' },
@@ -1328,19 +1328,127 @@ const app = createApp({
       };
     }
 
-    // ---------- 模块 4：PDF 原页高清预览抽屉（支持红框证据高亮） ----------
+    function orderConsistencyBadge(latest, count) {
+      if (!count || !latest) return { text: '未稽核', cls: 'bg-zinc-100 text-zinc-500 border-zinc-200 dark-badge-na', dot: 'bg-zinc-400' };
+      if (latest.conflict_count) {
+        return { text: `${count} 次 · 冲突 ${latest.conflict_count}`, cls: 'bg-red-50 text-red-700 border-red-200 dark-badge-fail', dot: 'bg-red-600' };
+      }
+      if (latest.partial_count) {
+        return { text: `${count} 次 · 缺失 ${latest.partial_count}`, cls: 'bg-amber-50 text-amber-800 border-amber-200 dark-badge-partial', dot: 'bg-amber-500' };
+      }
+      return { text: `${count} 次 · 一致`, cls: 'bg-emerald-50 text-emerald-800 border-emerald-200 dark-badge-pass', dot: 'bg-emerald-600' };
+    }
+    function goNewConsistencyAudit(order) {
+      const o = order || orderDetail.value;
+      if (!o) return;
+      conForm.order_no = o.order_no || '';
+      conForm.project = o.project || '';
+      view.value = 'consistency';
+    }
+    function openOrderConAudit(a) {
+      if (!a) return;
+      conForm.result = a;
+      conForm.order_no = a.order_no || conForm.order_no;
+      conForm.project = a.project || conForm.project;
+      conForm.filter = 'ALL';
+      conForm.error = '';
+      view.value = 'consistency';
+    }
+    const orderExpandedConId = ref(null);
+    function toggleOrderConExpand(aid) {
+      orderExpandedConId.value = orderExpandedConId.value === aid ? null : aid;
+    }
+
+    // ---------- 模块 4：PDF 原页高清预览抽屉（支持红框证据高亮、局部高清放大与电子物理卡尺测距） ----------
     const pdfDrawer = reactive({
-      open: false, historyId: null, files: [], activeFileId: '', fileName: '',
+      open: false, mode: 'history', historyId: null, files: [], activeFileId: '', fileName: '',
       page: 1, totalPages: 1, zoom: 100, loading: false, error: '', imgUrl: '', highlightQuery: '',
+      // 电子物理卡尺与局部高清放大状态
+      tool: 'pan', // 'pan' | 'zoom_crop' | 'measure'
+      pageMeta: null, // { width_pt, height_pt, width_mm, height_mm, is_vector, rotation }
+      cropBox: null,  // null | { x0, y0, x1, y1, width_mm, height_mm }
+      scalePreset: '1', customScale: '1',
+      measurements: [], // [{ id, x0, y0, x1, y1, w_mm, h_mm }]
+      activeDrag: null, // null | { x0, y0, x1, y1, startX, startY, w_mm, h_mm }
     });
-    function loadPdfPage() {
-      if (!pdfDrawer.historyId || !pdfDrawer.page) return;
+    const pdfImgRef = ref(null);
+    const pdfScaleFactor = computed(() => {
+      const raw = pdfDrawer.scalePreset === 'custom' ? pdfDrawer.customScale : pdfDrawer.scalePreset;
+      const n = parseFloat(raw);
+      return Number.isFinite(n) && n > 0 ? n : 1;
+    });
+    const pdfViewPhysSize = computed(() => {
+      if (pdfDrawer.cropBox) {
+        return { w: pdfDrawer.cropBox.width_mm, h: pdfDrawer.cropBox.height_mm };
+      }
+      if (pdfDrawer.pageMeta) {
+        return { w: pdfDrawer.pageMeta.width_mm, h: pdfDrawer.pageMeta.height_mm };
+      }
+      return null;
+    });
+    function setPdfScale(preset) {
+      pdfDrawer.scalePreset = preset;
+      if (preset !== 'custom') pdfDrawer.customScale = preset;
+      recalcPdfMeasurements();
+    }
+    function recalcPdfMeasurements() {
+      const vp = pdfViewPhysSize.value;
+      if (!vp) return;
+      const sc = pdfScaleFactor.value;
+      for (const m of pdfDrawer.measurements) {
+        m.w_mm = Number(((m.x1 - m.x0) * vp.w * sc).toFixed(2));
+        m.h_mm = Number(((m.y1 - m.y0) * vp.h * sc).toFixed(2));
+      }
+    }
+    function clearPdfMeasurements() {
+      pdfDrawer.measurements = [];
+      pdfDrawer.activeDrag = null;
+    }
+    async function loadPdfPageMeta() {
+      if (!pdfDrawer.activeFileId || !pdfDrawer.page) {
+        pdfDrawer.pageMeta = null;
+        return;
+      }
+      try {
+        pdfDrawer.pageMeta = await api(`/api/files/${encodeURIComponent(pdfDrawer.activeFileId)}/page/${pdfDrawer.page}/meta`);
+      } catch (e) {
+        pdfDrawer.pageMeta = null;
+      }
+    }
+    function loadPdfPage(resetCrop = true) {
+      if (!pdfDrawer.page) return;
+      if (resetCrop) {
+        pdfDrawer.cropBox = null;
+        pdfDrawer.measurements = [];
+        pdfDrawer.activeDrag = null;
+      }
       pdfDrawer.loading = true;
       pdfDrawer.error = '';
-      const q = new URLSearchParams({ dpi: '160' });
-      if (pdfDrawer.activeFileId) q.set('file_id', pdfDrawer.activeFileId);
-      if (pdfDrawer.highlightQuery) q.set('highlight_query', pdfDrawer.highlightQuery);
-      pdfDrawer.imgUrl = `/api/history/${pdfDrawer.historyId}/page/${pdfDrawer.page}?${q.toString()}`;
+      if (pdfDrawer.cropBox && pdfDrawer.activeFileId) {
+        const c = pdfDrawer.cropBox;
+        const q = new URLSearchParams({
+          x0: c.x0.toFixed(6), y0: c.y0.toFixed(6),
+          x1: c.x1.toFixed(6), y1: c.y1.toFixed(6),
+          max_edge: '2000',
+        });
+        pdfDrawer.imgUrl = `/api/files/${encodeURIComponent(pdfDrawer.activeFileId)}/page/${pdfDrawer.page}/crop?${q.toString()}`;
+      } else if (pdfDrawer.mode === 'file' && pdfDrawer.activeFileId) {
+        const q = new URLSearchParams({ dpi: '160' });
+        if (pdfDrawer.highlightQuery) q.set('highlight_query', pdfDrawer.highlightQuery);
+        pdfDrawer.imgUrl = `/api/files/${encodeURIComponent(pdfDrawer.activeFileId)}/page/${pdfDrawer.page}?${q.toString()}`;
+      } else if (pdfDrawer.historyId) {
+        const q = new URLSearchParams({ dpi: '160' });
+        if (pdfDrawer.activeFileId) q.set('file_id', pdfDrawer.activeFileId);
+        if (pdfDrawer.highlightQuery) q.set('highlight_query', pdfDrawer.highlightQuery);
+        pdfDrawer.imgUrl = `/api/history/${pdfDrawer.historyId}/page/${pdfDrawer.page}?${q.toString()}`;
+      }
+      loadPdfPageMeta();
+    }
+    function resetPdfCrop() {
+      pdfDrawer.cropBox = null;
+      pdfDrawer.measurements = [];
+      pdfDrawer.activeDrag = null;
+      loadPdfPage(false);
     }
     function openPdfPreview({ rec, page, query = '' }) {
       const pdfs = (rec?.file_refs || []).filter(r => r.type === 'pdf');
@@ -1348,6 +1456,7 @@ const app = createApp({
         return toast('该记录未关联可预览的 PDF 原文件（可能为旧版记录或非 PDF 文件）', 'err');
       }
       const target = pdfs[0];
+      pdfDrawer.mode = 'history';
       pdfDrawer.historyId = rec.id;
       pdfDrawer.files = pdfs;
       pdfDrawer.activeFileId = target.id;
@@ -1356,8 +1465,26 @@ const app = createApp({
       pdfDrawer.page = Math.max(1, Math.min(Number(page) || 1, pdfDrawer.totalPages));
       pdfDrawer.highlightQuery = String(query || '').trim();
       pdfDrawer.zoom = 100;
+      pdfDrawer.tool = 'pan';
       pdfDrawer.open = true;
-      loadPdfPage();
+      loadPdfPage(true);
+    }
+    function openFilePdfPreview(file, page = 1) {
+      if (!file || file.type !== 'pdf' || !file.id) {
+        return toast('请选择有效的 PDF 文件进行物理测距预览', 'err');
+      }
+      pdfDrawer.mode = 'file';
+      pdfDrawer.historyId = null;
+      pdfDrawer.files = [{ id: file.id, name: file.name, type: 'pdf', pages: file.pages || 1 }];
+      pdfDrawer.activeFileId = file.id;
+      pdfDrawer.fileName = file.name;
+      pdfDrawer.totalPages = file.pages || 1;
+      pdfDrawer.page = Math.max(1, Math.min(Number(page) || 1, pdfDrawer.totalPages));
+      pdfDrawer.highlightQuery = '';
+      pdfDrawer.zoom = 100;
+      pdfDrawer.tool = 'pan';
+      pdfDrawer.open = true;
+      loadPdfPage(true);
     }
     function switchPdfFile(fid) {
       const f = pdfDrawer.files.find(x => x.id === fid);
@@ -1366,18 +1493,109 @@ const app = createApp({
       pdfDrawer.fileName = f.name;
       pdfDrawer.totalPages = f.pages || 1;
       pdfDrawer.page = 1;
-      loadPdfPage();
+      loadPdfPage(true);
     }
     function stepPdfPage(delta) {
       const next = pdfDrawer.page + delta;
       if (next < 1 || next > pdfDrawer.totalPages) return;
       pdfDrawer.page = next;
-      loadPdfPage();
+      loadPdfPage(true);
     }
     function onPdfImgError() {
       pdfDrawer.loading = false;
       pdfDrawer.error = '无法加载该页 PDF 图像（原文件可能已超过 7 天清理期或页码越界）';
     }
+    function _pdfNormPoint(e) {
+      const el = pdfImgRef.value;
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      if (!r.width || !r.height) return null;
+      const x = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+      const y = Math.max(0, Math.min(1, (e.clientY - r.top) / r.height));
+      return { x, y };
+    }
+    function onPdfOverlayDown(e) {
+      if (pdfDrawer.tool === 'pan' || pdfDrawer.loading || pdfDrawer.error) return;
+      const pt = _pdfNormPoint(e);
+      if (!pt) return;
+      e.preventDefault();
+      pdfDrawer.activeDrag = {
+        startX: pt.x, startY: pt.y,
+        x0: pt.x, y0: pt.y, x1: pt.x, y1: pt.y,
+        w_mm: 0, h_mm: 0,
+      };
+    }
+    function onPdfOverlayMove(e) {
+      if (!pdfDrawer.activeDrag) return;
+      const pt = _pdfNormPoint(e);
+      if (!pt) return;
+      const d = pdfDrawer.activeDrag;
+      d.x0 = Math.min(d.startX, pt.x);
+      d.y0 = Math.min(d.startY, pt.y);
+      d.x1 = Math.max(d.startX, pt.x);
+      d.y1 = Math.max(d.startY, pt.y);
+      const vp = pdfViewPhysSize.value;
+      if (vp) {
+        const sc = pdfScaleFactor.value;
+        d.w_mm = Number(((d.x1 - d.x0) * vp.w * sc).toFixed(2));
+        d.h_mm = Number(((d.y1 - d.y0) * vp.h * sc).toFixed(2));
+      }
+    }
+    function onPdfOverlayUp() {
+      const d = pdfDrawer.activeDrag;
+      pdfDrawer.activeDrag = null;
+      if (!d) return;
+      const bw = d.x1 - d.x0;
+      const bh = d.y1 - d.y0;
+      if (bw < 0.006 || bh < 0.006) return;
+      if (pdfDrawer.tool === 'zoom_crop') {
+        if (!pdfDrawer.activeFileId || !pdfDrawer.pageMeta) {
+          return toast('未读取到 PDF 物理尺寸元数据，暂时无法局部高清放大', 'err');
+        }
+        const base = pdfDrawer.cropBox || { x0: 0, y0: 0, x1: 1, y1: 1 };
+        const nx0 = base.x0 + d.x0 * (base.x1 - base.x0);
+        const ny0 = base.y0 + d.y0 * (base.y1 - base.y0);
+        const nx1 = base.x0 + d.x1 * (base.x1 - base.x0);
+        const ny1 = base.y0 + d.y1 * (base.y1 - base.y0);
+        pdfDrawer.cropBox = {
+          x0: nx0, y0: ny0, x1: nx1, y1: ny1,
+          width_mm: Number(((nx1 - nx0) * pdfDrawer.pageMeta.width_mm).toFixed(2)),
+          height_mm: Number(((ny1 - ny0) * pdfDrawer.pageMeta.height_mm).toFixed(2)),
+        };
+        pdfDrawer.measurements = [];
+        pdfDrawer.zoom = 100;
+        pdfDrawer.tool = 'measure';
+        loadPdfPage(false);
+        toast(`已高清放大局部区域（${pdfDrawer.cropBox.width_mm} × ${pdfDrawer.cropBox.height_mm} mm），可直接拉框测距`);
+      } else if (pdfDrawer.tool === 'measure') {
+        const vp = pdfViewPhysSize.value;
+        if (!vp) return toast('未获取到物理尺寸，无法换算毫米', 'err');
+        const sc = pdfScaleFactor.value;
+        pdfDrawer.measurements.push({
+          id: Date.now() + Math.random(),
+          x0: d.x0, y0: d.y0, x1: d.x1, y1: d.y1,
+          w_mm: Number((bw * vp.w * sc).toFixed(2)),
+          h_mm: Number((bh * vp.h * sc).toFixed(2)),
+        });
+      }
+    }
+    const quickPdfDragging = ref(false);
+    const quickPdfUploading = ref(false);
+    async function uploadAndOpenQuickPdf(fileList) {
+      const f = fileList && fileList[0];
+      if (!f) return;
+      if (!f.name.toLowerCase().endsWith('.pdf')) return toast('请拖入或选择 .pdf 文件进行物理测距预览', 'err');
+      quickPdfUploading.value = true;
+      await safe(async () => {
+        const fd = new FormData();
+        fd.append('files', f);
+        const res = await api('/api/upload', { method: 'POST', body: fd });
+        if (res && res[0]) openFilePdfPreview(res[0], 1);
+      });
+      quickPdfUploading.value = false;
+    }
+    function onQuickPdfDrop(e) { quickPdfDragging.value = false; uploadAndOpenQuickPdf(e.dataTransfer.files); }
+    function onQuickPdfPick(e) { uploadAndOpenQuickPdf(e.target.files); e.target.value = ''; }
 
     // ---------- 模块 3：检查后“询问 AI”文档对话抽屉 ----------
     const chatDrawer = reactive({
@@ -1592,14 +1810,39 @@ const app = createApp({
       MATCH: { label: '一致', cls: 'bg-emerald-50 text-emerald-800 border-emerald-200 dark-badge-pass', dot: 'bg-emerald-600', row: '' },
       NA: { label: '均未提及', cls: 'bg-zinc-100 text-zinc-600 border-zinc-200 dark-badge-na', dot: 'bg-zinc-400', row: '' },
     };
+    const CONSISTENCY_DIMS = [
+      { key: 'model', label: '型号/货号' },
+      { key: 'max_load', label: '最大载重/用户体重' },
+      { key: 'electrical', label: '电气与动力参数' },
+      { key: 'age_class', label: '适用年龄/身高/使用等级' },
+      { key: 'standard', label: '执行标准号与年份' },
+      { key: 'manufacturer', label: '制造商名称与地址' },
+      { key: 'importer', label: '进口商/欧代/英代' },
+      { key: 'warnings_torque', label: '关键警告数值与组装扭矩' },
+    ];
     const mkCarrier = (role = 'manual') => ({
-      role, file: null, range: '', manual_text: '', selectedLangs: [], uploading: false,
+      role, file: null, range: '', manual_text: '', selectedLangs: [], uploading: false, dragging: false,
     });
     const conForm = reactive({
       order_no: '', project: '', mode: 'auto', custom_fields_text: '',
+      dimensions: CONSISTENCY_DIMS.map(d => d.key),
+      focusedCarrierIdx: 0,
       carriers: [mkCarrier('manual'), mkCarrier('label')],
       loading: false, error: '', result: null, filter: 'ALL',
     });
+    function toggleConDim(key) {
+      const idx = conForm.dimensions.indexOf(key);
+      if (idx === -1) conForm.dimensions.push(key);
+      else conForm.dimensions.splice(idx, 1);
+    }
+    function selectAllConDims() {
+      conForm.dimensions = CONSISTENCY_DIMS.map(d => d.key);
+    }
+    function onCarrierDrop(c, idx, e) {
+      c.dragging = false;
+      conForm.focusedCarrierIdx = idx;
+      if (e.dataTransfer?.files?.length) uploadCarrierFile(c, e.dataTransfer.files);
+    }
     const conAudits = ref([]);
     const conQuery = ref('');
     const loadConAudits = () => safe(async () => {
@@ -1696,12 +1939,17 @@ const app = createApp({
           .split(/[\n,，;；]+/)
           .map(s => s.trim())
           .filter(Boolean);
+        if (!conForm.dimensions.length && !customFields.length) {
+          conForm.loading = false;
+          return toast('请至少勾选一个默认比对维度或填写自定义维度', 'err');
+        }
         const d = await api('/api/consistency/audit', {
           method: 'POST',
           body: {
             order_no: conForm.order_no.trim(),
             project: conForm.project.trim(),
             mode: conForm.mode,
+            dimensions: [...conForm.dimensions],
             custom_fields: customFields,
             carriers: conForm.carriers.map(c => ({
               role: c.role,
@@ -1714,6 +1962,7 @@ const app = createApp({
         conForm.result = d;
         conForm.filter = 'ALL';
         await loadConAudits();
+        if (d.order_no) await loadOrders();
         toast(d.conflict_count ? `稽核完成：发现 ${d.conflict_count} 项参数冲突` : '稽核完成：未发现参数冲突');
       } catch (e) {
         conForm.error = e.message;
@@ -1746,119 +1995,6 @@ const app = createApp({
       } catch (e) {
         toast('复制失败，请手动复制', 'err');
       }
-    }
-
-    // ---------- VLM 视觉专项审图 ----------
-    const VISUAL_DIMS = [
-      { k: 'nameplate', label: '铭牌/警告贴纸实图识读', desc: '反光/蚀刻/弧面文字与印刷清晰度风险' },
-      { k: 'pictogram', label: '必备安全象形图核查', desc: 'ISO 7010 M002 / W001 / WEEE / 电池回收标' },
-      { k: 'mark_geometry', label: '法规标志几何外观初筛', desc: 'CE / UKCA 拉伸压扁缺笔或字体异常' },
-      { k: 'figure_ref', label: '图文编号一致性核查', desc: '爆炸图/安装图标注编号 vs 正文引用步骤' },
-    ];
-    const VISUAL_DIM_MAP = Object.fromEntries(VISUAL_DIMS.map(d => [d.k, d.label]));
-    const VISUAL_STATUS = {
-      PASS: { label: '符合', cls: 'bg-emerald-50 text-emerald-800 border-emerald-200 dark-badge-pass', dot: 'bg-emerald-600' },
-      FAIL: { label: '缺失/不符', cls: 'bg-red-50 text-red-700 border-red-200 dark-badge-fail', dot: 'bg-red-600' },
-      WARNING: { label: '风险提示', cls: 'bg-amber-50 text-amber-800 border-amber-200 dark-badge-partial', dot: 'bg-amber-500' },
-      MANUAL_VERIFY: { label: '需人工实测', cls: 'bg-blue-50/70 text-blue-800 border-blue-200', dot: 'bg-blue-600' },
-    };
-    const visForm = reactive({
-      order_no: '', project: '', files: [],
-      dimensions: ['nameplate', 'pictogram', 'mark_geometry', 'figure_ref'],
-      reference_text: '', uploading: false, loading: false, error: '', result: null, dragging: false,
-    });
-    const visAudits = ref([]);
-    const visQuery = ref('');
-    const loadVisAudits = () => safe(async () => {
-      visAudits.value = await api('/api/visual/audits?q=' + encodeURIComponent(visQuery.value));
-    });
-    const openVisAudit = a => safe(async () => {
-      visForm.result = await api(`/api/visual/audits/${a.id}`);
-      visForm.error = '';
-    });
-    const delVisAudit = a => confirm('确定删除这条 VLM 视觉审图记录吗？') && safe(async () => {
-      await api(`/api/visual/audits/${a.id}`, { method: 'DELETE' });
-      if (visForm.result?.id === a.id) visForm.result = null;
-      await loadVisAudits();
-      toast('已删除审图记录');
-    });
-    function onVisDrop(e) { visForm.dragging = false; uploadTo(visForm, e.dataTransfer.files); }
-    function onVisPick(e) { uploadTo(visForm, e.target.files); e.target.value = ''; }
-    function toggleVisDim(k) {
-      const idx = visForm.dimensions.indexOf(k);
-      if (idx === -1) visForm.dimensions.push(k);
-      else if (visForm.dimensions.length > 1) visForm.dimensions.splice(idx, 1);
-    }
-    const visFindings = computed(() => visForm.result?.result?.findings || []);
-    const visCounts = computed(() => {
-      const fs = visFindings.value;
-      return {
-        total: fs.length,
-        pass: fs.filter(x => x.status === 'PASS').length,
-        fail: fs.filter(x => x.status === 'FAIL').length,
-        warning: fs.filter(x => x.status === 'WARNING').length,
-        manual: fs.filter(x => x.status === 'MANUAL_VERIFY').length,
-      };
-    });
-    const visGrouped = computed(() => {
-      const groups = [];
-      for (const d of VISUAL_DIMS) {
-        const list = visFindings.value.filter(x => x.dimension === d.k);
-        if (list.length) groups.push({ ...d, items: list });
-      }
-      return groups;
-    });
-    async function runVisualAudit() {
-      if (!activeCfg.value || !activeCfg.value.model) return toast('请先在【API 设置】中配置接口并选择视觉模型', 'err');
-      if (isDeepSeekTextOnly.value) {
-        visForm.error = 'VLM 视觉审图需要多模态视觉模型，请先在顶栏切换支持视觉的模型（如通过 Magpie 路由的 Gemini / GPT-4o / Claude）';
-        return toast(visForm.error, 'err');
-      }
-      if (!visForm.files.length) return toast('请先上传铭牌/贴纸图片或含图解/图标的 PDF 文件', 'err');
-      const totalUnits = visForm.files.reduce((n, f) => n + (f.type === 'pdf' ? (rangeInfo(f).count || 0) : 1), 0);
-      if (totalUnits > 8) return toast(`VLM 高清审图单次最多 8 页/张图（当前 ${totalUnits}），请缩小页码范围`, 'err');
-      visForm.loading = true;
-      visForm.error = '';
-      try {
-        const d = await api('/api/visual/audit', {
-          method: 'POST',
-          body: {
-            order_no: visForm.order_no.trim(),
-            project: visForm.project.trim(),
-            dimensions: [...visForm.dimensions],
-            reference_text: visForm.reference_text || '',
-            files: visForm.files.map(f => ({ id: f.id, range: f.range || '' })),
-          },
-        });
-        visForm.result = d;
-        await loadVisAudits();
-        toast(`视觉审图完成：发现 ${d.fail_count || 0} 项缺失，${d.manual_verify_count || 0} 项需人工实测`);
-      } catch (e) {
-        visForm.error = e.message;
-        toast(e.message, 'err');
-      }
-      visForm.loading = false;
-    }
-    async function copyVisMarkdown() {
-      const a = visForm.result;
-      const fs = a?.result?.findings || [];
-      if (!fs.length) return toast('暂无可复制的审图结果', 'err');
-      const lines = [
-        `### VLM 专项视觉合规审图（单号：${a.order_no || '-'} | 样品：${a.project || '-'}）`,
-        '',
-        '| 维度 | 检查项 | 判定 | 位置 | 观察与物理尺寸提示 | 建议 |',
-        '|---|---|---|---|---|---|',
-      ];
-      for (const f of fs) {
-        const dim = VISUAL_DIM_MAP[f.dimension] || f.dimension;
-        const st = VISUAL_STATUS[f.status]?.label || f.status;
-        const obs = [f.detail, f.physical_size_note].filter(Boolean).join(' ').replace(/\|/g, '/').replace(/\n/g, ' ');
-        lines.push(`| ${dim} | ${(f.item || '').replace(/\|/g, '/')} | ${st} | ${(f.location || '').replace(/\|/g, '/')} | ${obs} | ${(f.suggestion || '').replace(/\|/g, '/')} |`);
-      }
-      try {
-        await navigator.clipboard.writeText(lines.join('\n'));
-        toast('已复制 Markdown 审图报告');
-      } catch (e) { toast('复制失败，请手动复制', 'err'); }
     }
 
     // ---------- 实验室尺度“人工纠偏 Few-Shot 记忆库” ----------
@@ -1927,9 +2063,8 @@ const app = createApp({
       await loadFbRules();
       toast('已删除判标先例');
     });
-    async function importFbRulesJson(e) {
-      const file = e.target.files?.[0];
-      e.target.value = '';
+    const fbDragging = ref(false);
+    async function _importFbRulesFile(file) {
       if (!file) return;
       await safe(async () => {
         const txt = await file.text();
@@ -1940,16 +2075,28 @@ const app = createApp({
         toast(`导入完成：新增 ${d.added} 条，跳过重复/无效 ${d.skipped} 条`);
       });
     }
+    async function importFbRulesJson(e) {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      await _importFbRulesFile(file);
+    }
+    function onFbJsonDrop(e) {
+      fbDragging.value = false;
+      const file = e.dataTransfer?.files?.[0];
+      if (!file) return;
+      _importFbRulesFile(file);
+    }
 
     // ---------- 一键导入 8001 标准库快照 ----------
     const imp8001 = reactive({
-      open: false, uploading: false, committing: false, error: '', sourceFormat: '',
+      open: false, uploading: false, committing: false, error: '', sourceFormat: '', dragging: false,
       documents: [], activeDocKey: '', clauseQuery: '', selectedKeys: [],
       includeNotes: true, category: 'manual', code: '', note: '', mode: 'new',
     });
     function openImp8001() {
       imp8001.open = true;
       imp8001.error = '';
+      imp8001.dragging = false;
       imp8001.category = stdTab.value || 'manual';
       imp8001.documents = [];
       imp8001.activeDocKey = '';
@@ -1980,9 +2127,7 @@ const app = createApp({
       imp8001.selectedKeys = (doc.clauses || []).filter(c => c.auto_selected).map(c => c.clause_key);
       imp8001.clauseQuery = '';
     }
-    async function onImp8001FilePick(e) {
-      const file = e.target.files?.[0];
-      e.target.value = '';
+    async function _uploadImp8001File(file) {
       if (!file) return;
       imp8001.uploading = true;
       imp8001.error = '';
@@ -2000,6 +2145,17 @@ const app = createApp({
         toast(err.message, 'err');
       }
       imp8001.uploading = false;
+    }
+    async function onImp8001FilePick(e) {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      await _uploadImp8001File(file);
+    }
+    function onImp8001Drop(e) {
+      imp8001.dragging = false;
+      const file = e.dataTransfer?.files?.[0];
+      if (!file) return;
+      _uploadImp8001File(file);
     }
     function imp8001SelectAll() {
       imp8001.selectedKeys = (imp8001Doc.value?.clauses || []).map(c => c.clause_key);
@@ -2048,7 +2204,7 @@ const app = createApp({
 
     // ---------- 提示词 ----------
     const promptTab = ref('manual');
-    const promptData = reactive({ manual: null, label: null });
+    const promptData = reactive({ manual: null, label: null, consistency: null });
     const loadPrompt = cat => safe(async () => { promptData[cat] = await api(`/api/prompts/${cat}`); });
     const savePrompt = () => safe(async () => {
       const cat = promptTab.value;
@@ -2074,12 +2230,48 @@ const app = createApp({
       if (v === 'history') { histDetail.value = null; loadHistory(); }
       if (v === 'orders') { loadOrders(); }
       if (v === 'consistency') { loadConAudits(); }
-      if (v === 'visual') { loadVisAudits(); }
       if (v === 'feedback') { loadFbRules(); }
     });
 
+    function onGlobalPaste(e) {
+      const items = e.clipboardData?.items;
+      if (!items || !items.length) return;
+      const imgFiles = [];
+      for (const it of items) {
+        if (it.kind === 'file' && it.type && it.type.startsWith('image/')) {
+          const f = it.getAsFile();
+          if (f) {
+            const ext = (it.type.split('/')[1] || 'png').replace(/[^a-z0-9]/gi, '') || 'png';
+            const named = f.name && f.name !== 'image.png' ? f : new File([f], `paste_${Date.now()}_${imgFiles.length + 1}.${ext}`, { type: f.type });
+            imgFiles.push(named);
+          }
+        }
+      }
+      if (!imgFiles.length) return;
+      if (view.value === 'label') {
+        e.preventDefault();
+        uploadTo(wb.label, imgFiles);
+        toast(`已通过 Ctrl+V 粘贴上传 ${imgFiles.length} 张图片到标签检查`);
+      } else if (view.value === 'consistency') {
+        const idx = Math.max(0, Math.min(conForm.focusedCarrierIdx || 0, conForm.carriers.length - 1));
+        const carrier = conForm.carriers[idx];
+        if (carrier) {
+          e.preventDefault();
+          uploadCarrierFile(carrier, imgFiles);
+          toast(`已通过 Ctrl+V 粘贴上传图片到载体 #${idx + 1}（${CARRIER_ROLE_MAP[carrier.role] || carrier.role}）`);
+        }
+      }
+    }
+
     onMounted(async () => {
-      loadConfigs(); loadStandards(); loadOrders(); loadConAudits(); loadVisAudits(); loadFbRules(); loadPrompt('manual'); loadPrompt('label');
+      // 全局防误拖跳页
+      window.addEventListener('dragover', e => e.preventDefault());
+      window.addEventListener('drop', e => e.preventDefault());
+      // Ctrl+V 粘贴图片快捷上传
+      window.addEventListener('paste', onGlobalPaste);
+
+      loadConfigs(); loadStandards(); loadOrders(); loadConAudits(); loadFbRules();
+      loadPrompt('manual'); loadPrompt('label'); loadPrompt('consistency');
       await loadUpdateStatus();
       if (updateState.auto_check) {
         setTimeout(() => checkUpdate(true), 2000);
@@ -2091,20 +2283,23 @@ const app = createApp({
       configs, activeCfg, isDeepSeekTextOnly, activate, modelOpen, modelQuery, filteredModels, selectModel, openModel, refreshing, refreshModels,
       testResults, testCfg, cfgForm, editCfg, applyDeepSeekPreset, saveCfg, delCfg,
       standards, stdTab, stdQuery, stdList, stdForm, editStd, saveStd, copyStd, delStd,
-      imp8001, imp8001Doc, imp8001FilteredClauses, openImp8001, onImp8001FilePick, selectImp8001Doc,
+      imp8001, imp8001Doc, imp8001FilteredClauses, openImp8001, onImp8001FilePick, onImp8001Drop, selectImp8001Doc,
       imp8001SelectAll, imp8001SelectAuto, imp8001ClearSel, toggleImp8001Clause, commitImp8001,
       wb, cw, detectProductProfile, stdOptions, addStandardRow, removeStandardRow, matchedOrder, onOrderInput, onDrop, onPick, rangeInfo, toggleFileLang, imageCount, hasImageOnlyFiles,
       fileIcon, fileDesc, fmtSize, runCheck, abortJob, retryFailedBatches, fmtTime,
       orders, orderQuery, orderDetail, orderTab, activeRoundId, orderRounds, activeRound, baseRound, basePendingIssues, orderEdit, rc,
       onUnlockClause, removeUnlockClause,
       comboSel, comboPreviewOpen, comboStdBox, orderCombinedInfo, orderCombinedStd, orderCombinedExportUrl, copyOrderCombinedHtml,
-      loadOrders, openOrder, saveOrderMeta, delOrder, goInitialCheck, onRcDrop, onRcPick, runRecheck, onOrderRoundUpdated, orderCatBadge,
-      CARRIER_ROLES, CARRIER_ROLE_MAP, CON_STATUS, conForm, conAudits, conQuery, conHasUnbackedImage, conRows, conCounts, conFilteredRows,
+      loadOrders, openOrder, saveOrderMeta, delOrder, goInitialCheck, onRcDrop, onRcPick, runRecheck, onOrderRoundUpdated,
+      orderCatBadge, orderConsistencyBadge, goNewConsistencyAudit, openOrderConAudit, orderExpandedConId, toggleOrderConExpand,
+      CARRIER_ROLES, CARRIER_ROLE_MAP, CON_STATUS, CONSISTENCY_DIMS, conForm, conAudits, conQuery, conHasUnbackedImage, conRows, conCounts, conFilteredRows,
+      toggleConDim, selectAllConDims, onCarrierDrop,
       loadConAudits, openConAudit, delConAudit, addCarrier, removeCarrier, onCarrierPick, toggleCarrierLang, runConsistencyAudit, copyConMarkdown,
-      VISUAL_DIMS, VISUAL_DIM_MAP, VISUAL_STATUS, visForm, visAudits, visQuery, visFindings, visCounts, visGrouped,
-      loadVisAudits, openVisAudit, delVisAudit, onVisDrop, onVisPick, toggleVisDim, runVisualAudit, copyVisMarkdown,
-      fbRules, fbQuery, fbStdFilter, fbCatFilter, fbModal, loadFbRules, openFbModal, openSaveRuleFromResult, saveFbRule, toggleFbRule, delFbRule, importFbRulesJson,
-      pdfDrawer, openPdfPreview, switchPdfFile, stepPdfPage, onPdfImgError,
+      fbRules, fbQuery, fbStdFilter, fbCatFilter, fbModal, fbDragging, loadFbRules, openFbModal, openSaveRuleFromResult, saveFbRule, toggleFbRule, delFbRule, importFbRulesJson, onFbJsonDrop,
+      pdfDrawer, pdfImgRef, pdfScaleFactor, pdfViewPhysSize, setPdfScale, recalcPdfMeasurements, clearPdfMeasurements,
+      openPdfPreview, openFilePdfPreview, switchPdfFile, stepPdfPage, resetPdfCrop, onPdfImgError,
+      onPdfOverlayDown, onPdfOverlayMove, onPdfOverlayUp,
+      quickPdfDragging, quickPdfUploading, onQuickPdfDrop, onQuickPdfPick,
       chatDrawer, chatScroll, QUICK_QUESTIONS, openChatDrawer, clearChat, sendChat, onChatContentClick, renderChatMarkdown,
       emailModal, openEmailModal, rebuildEmail, copyEmailPlain, copyEmailHtml,
       updateModal, updateState, updateForm, checkUpdate, saveUpdateCfg, applyUpdate,

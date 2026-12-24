@@ -278,20 +278,32 @@ def commit_8001_snapshot(body: Import8001CommitIn):
 
 # ---------------- 提示词 ----------------
 
+PROMPT_CATS = {"manual": "说明书", "label": "标签", "consistency": "跨载体一致性稽核"}
+
+
+def _check_prompt_cat(cat: str):
+    if cat not in PROMPT_CATS:
+        raise HTTPException(400, "类别必须是 manual（说明书）、label（标签）或 consistency（跨载体一致性稽核）")
+
+
 class PromptIn(BaseModel):
     content: str
 
 
 @app.get("/api/prompts/{cat}")
 def get_prompt(cat: str):
-    _check_cat(cat)
+    _check_prompt_cat(cat)
     custom = db.one("SELECT 1 FROM prompts WHERE category=?", (cat,))
-    return {"content": db.get_prompt(cat), "is_default": not custom}
+    return {
+        "content": db.get_prompt(cat),
+        "is_default": not custom,
+        "schema_locked": cat == "consistency",
+    }
 
 
 @app.put("/api/prompts/{cat}")
 def save_prompt(cat: str, body: PromptIn):
-    _check_cat(cat)
+    _check_prompt_cat(cat)
     if not body.content.strip():
         raise HTTPException(400, "提示词不能为空")
     db.execute("INSERT OR REPLACE INTO prompts(category,content,updated_at) VALUES(?,?,?)", (cat, body.content, db.now()))
@@ -300,7 +312,7 @@ def save_prompt(cat: str, body: PromptIn):
 
 @app.post("/api/prompts/{cat}/reset")
 def reset_prompt(cat: str):
-    _check_cat(cat)
+    _check_prompt_cat(cat)
     db.execute("DELETE FROM prompts WHERE category=?", (cat,))
     return get_prompt(cat)
 
@@ -904,6 +916,7 @@ class ConsistencyAuditIn(BaseModel):
     project: str = ""
     carriers: list[CarrierIn]
     custom_fields: list[str] = []
+    dimensions: list[str] | None = None
     mode: str = "auto"
 
 
@@ -932,6 +945,14 @@ def run_consistency_audit(body: ConsistencyAuditIn):
             400,
             "当前选用的是纯文本模型（或已勾选纯文本/无视觉开关），无法使用视觉识图模式；请切换支持视觉的模型，或改用纯文本模式并粘贴铭牌文字后再比对。",
         )
+
+    custom_fields = [x.strip() for x in (body.custom_fields or []) if str(x).strip()]
+    if body.dimensions is None:
+        selected_dims = [d["key"] for d in prompts.CONSISTENCY_DIMENSIONS]
+    else:
+        selected_dims = [k for k in body.dimensions if k in prompts.CONSISTENCY_DIM_MAP]
+    if not selected_dims and not custom_fields:
+        raise HTTPException(400, "请至少勾选一个默认比对维度，或填写自定义增补比对维度")
 
     resolved = []
     has_visual_file = False
@@ -967,6 +988,10 @@ def run_consistency_audit(body: ConsistencyAuditIn):
                     except ValueError as e:
                         raise HTTPException(400, str(e))
         resolved.append(entry)
+
+    order_no = (body.order_no or "").strip()
+    if order_no:
+        order_no = db.upsert_order(order_no, body.project)
 
     use_vision = (body.mode == "vision") or (body.mode == "auto" and not is_text_only and has_visual_file)
     parts = []
@@ -1004,29 +1029,31 @@ def run_consistency_audit(body: ConsistencyAuditIn):
                 except ValueError as err:
                     raise HTTPException(400, str(err))
 
-    custom_fields = [x.strip() for x in (body.custom_fields or []) if str(x).strip()]
-    custom_block = ""
-    if custom_fields:
-        custom_block = "\n\n【用户自定义增补比对维度（请一并加入 rows 输出）】\n" + "\n".join(f"- {f}" for f in custom_fields)
+    dim_labels = [prompts.CONSISTENCY_DIM_MAP[k]["label"] for k in selected_dims]
+    all_target_labels = dim_labels + custom_fields
     header = (
         f"# 跨载体参数一致性稽核任务\n"
-        f"- 单号：{body.order_no.strip() or '未填写'}\n"
+        f"- 单号：{order_no or '未填写'}\n"
         f"- 样品/项目：{body.project.strip() or '未填写'}\n"
         f"- 参比载体数量：{len(resolved)} 份" + (f"（含图片 {n_img} 张）" if use_vision else "（纯文本提取比对）")
-        + custom_block
+        + f"\n- 本次勾选比对维度（共 {len(all_target_labels)} 项）：{'、'.join(all_target_labels)}"
     )
-    tail = "\n\n请逐一提取各载体在 8 大必查维度（及自定义增补维度）上的参数值，执行合理单位换算后判定 CONFLICT / PARTIAL / MATCH / NA，并只输出系统提示要求的 JSON。"
+    tail = "\n\n请仅围绕本次勾选的比对维度（及自定义增补维度）提取各载体参数值，执行合理单位换算后判定 CONFLICT / PARTIAL / MATCH / NA，并只输出系统提示要求的 JSON。"
 
     if use_vision:
         user_content = [{"type": "text", "text": header}] + parts + [{"type": "text", "text": tail}]
     else:
         user_content = "\n\n".join([header] + [p["text"] for p in parts if p.get("type") == "text"] + [tail])
 
+    sys_prompt = prompts.build_consistency_system_prompt(
+        db.get_prompt("consistency"), selected_dims, custom_fields
+    )
+
     t0 = time.time()
     try:
         raw, reasoning = llm.chat_with_reasoning(
             cfg, cfg["model"],
-            [{"role": "system", "content": prompts.CONSISTENCY_AUDIT_PROMPT}, {"role": "user", "content": user_content}],
+            [{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_content}],
         )
     except openai.OpenAIError as e:
         raise HTTPException(502, llm.friendly_error(e))
@@ -1035,13 +1062,15 @@ def run_consistency_audit(body: ConsistencyAuditIn):
 
     parsed = llm.extract_generic_json(raw)
     result = llm.normalize_consistency_result(parsed)
+    if result is not None:
+        result["selected_dimensions"] = selected_dims
     s = (result or {}).get("summary") or {}
     aid = db.execute(
         """INSERT INTO consistency_audits(order_no,project,carriers,custom_fields,model,config_name,mode,result,raw,reasoning,
            conflict_count,partial_count,match_count,duration,created_at)
            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (
-            body.order_no.strip(), body.project.strip(),
+            order_no, body.project.strip(),
             json.dumps(carrier_meta, ensure_ascii=False),
             json.dumps(custom_fields, ensure_ascii=False),
             cfg["model"], cfg["name"], "vision" if use_vision else "text",
@@ -1098,159 +1127,6 @@ def export_consistency_audit(aid: int):
         data,
         media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         headers={"Content-Disposition": f"attachment; filename=consistency_audit.docx; filename*=UTF-8''{fname}"},
-    )
-
-
-# ---------------- VLM 视觉专项审图 ----------------
-
-VISUAL_DIM_LABEL = {
-    "nameplate": "铭牌/警告贴纸实图识读",
-    "pictogram": "必备安全象形图核查",
-    "mark_geometry": "法规标志几何外观初筛",
-    "figure_ref": "图文编号一致性核查",
-}
-
-
-class VisualAuditIn(BaseModel):
-    order_no: str = ""
-    project: str = ""
-    files: list[FileSel]
-    dimensions: list[str] = ["nameplate", "pictogram", "mark_geometry", "figure_ref"]
-    reference_text: str = ""
-
-
-def _visual_out(r):
-    if not r:
-        return None
-    d = dict(r)
-    d["files"] = json.loads(d.get("files") or "[]")
-    d["dimensions"] = json.loads(d.get("dimensions") or "[]")
-    d["result"] = json.loads(d["result"]) if d.get("result") else None
-    d["reasoning"] = d.get("reasoning") or ""
-    return d
-
-
-@app.post("/api/visual/audit")
-def run_visual_audit(body: VisualAuditIn):
-    cfg = db.one("SELECT * FROM api_configs WHERE is_active=1")
-    if not cfg or not cfg.get("model"):
-        raise HTTPException(400, "请先在【API 设置】中添加并启用 API 配置并选择模型")
-    if llm.is_text_only_model(cfg.get("base_url", ""), cfg.get("model", ""), cfg):
-        raise HTTPException(
-            400,
-            "VLM 视觉审图需要多模态视觉模型，请先在顶栏切换支持视觉的模型（如通过 Magpie 路由的 Gemini / GPT-4o / Claude）",
-        )
-    if not body.files:
-        raise HTTPException(400, "请先上传铭牌/贴纸图片或包含图解/图标的 PDF 文件")
-    dims = [d for d in (body.dimensions or []) if d in VISUAL_DIM_LABEL] or list(VISUAL_DIM_LABEL.keys())
-
-    files = []
-    file_meta = []
-    for f in body.files:
-        p = _upload_path(f.id)
-        info = parsers.file_info(p)
-        files.append({"id": f.id, "path": p, "name": p.name, "range": f.range})
-        file_meta.append({"id": f.id, "name": p.name, "type": info["type"], "range": (f.range or "").strip()})
-
-    try:
-        parts, n_img = parsers.build_highres_visual_parts(files, dpi=190, max_side=2048, max_pages=8)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-
-    dim_lines = "\n".join(f"- {d}：{VISUAL_DIM_LABEL[d]}" for d in dims)
-    ref_txt = (body.reference_text or "").strip()
-    ref_block = f"\n\n【待核对正文步骤/引用编号（工程师提供）】\n{ref_txt}" if ref_txt else ""
-    header = (
-        f"# VLM 专项视觉合规审图任务\n"
-        f"- 单号：{body.order_no.strip() or '未填写'}\n"
-        f"- 样品/项目：{body.project.strip() or '未填写'}\n"
-        f"- 高清图像数量：{n_img} 张（长边 ≤ 2048px）\n"
-        f"- 本次勾选核查维度：\n{dim_lines}"
-        + ref_block
-    )
-    tail = (
-        "\n\n请严格按勾选的维度逐项检查上述高清图像；涉及毫米级物理尺寸要求且无物理标尺时必须标为 MANUAL_VERIFY 并写明 "
-        "“⚠️ 物理尺寸需实物卡尺或矢量源文件复核”，严禁编造尺寸数值。只输出系统提示要求的 JSON。"
-    )
-    user_content = [{"type": "text", "text": header}] + parts + [{"type": "text", "text": tail}]
-
-    t0 = time.time()
-    try:
-        raw, reasoning = llm.chat_with_reasoning(
-            cfg, cfg["model"],
-            [{"role": "system", "content": prompts.VLM_VISUAL_AUDIT_PROMPT}, {"role": "user", "content": user_content}],
-        )
-    except openai.OpenAIError as e:
-        raise HTTPException(502, llm.friendly_error(e))
-    if not raw.strip():
-        raise HTTPException(502, "模型返回了空内容，请重试或更换视觉模型")
-
-    parsed = llm.extract_generic_json(raw)
-    result = llm.normalize_visual_audit_result(parsed)
-    s = (result or {}).get("summary") or {}
-    aid = db.execute(
-        """INSERT INTO visual_audits(order_no,project,files,dimensions,reference_text,model,config_name,result,raw,reasoning,
-           pass_count,fail_count,warning_count,manual_verify_count,duration,created_at)
-           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-        (
-            body.order_no.strip(), body.project.strip(),
-            json.dumps(file_meta, ensure_ascii=False),
-            json.dumps(dims, ensure_ascii=False),
-            ref_txt, cfg["model"], cfg["name"],
-            json.dumps(result, ensure_ascii=False) if result else None,
-            raw, reasoning,
-            s.get("pass_count", 0), s.get("fail_count", 0),
-            s.get("warning_count", 0), s.get("manual_verify_count", 0),
-            round(time.time() - t0, 1), db.now(),
-        ),
-    )
-    return _visual_out(db.one("SELECT * FROM visual_audits WHERE id=?", (aid,)))
-
-
-@app.get("/api/visual/audits")
-def list_visual_audits(q: str = ""):
-    like = f"%{q.strip()}%"
-    rows = db.query(
-        """SELECT id,order_no,project,files,dimensions,model,config_name,
-           pass_count,fail_count,warning_count,manual_verify_count,duration,created_at,
-           (result IS NULL) AS unstructured
-           FROM visual_audits
-           WHERE order_no LIKE ? OR project LIKE ? OR files LIKE ?
-           ORDER BY id DESC LIMIT 100""",
-        (like, like, like),
-    )
-    for r in rows:
-        r["files"] = json.loads(r.get("files") or "[]")
-        r["dimensions"] = json.loads(r.get("dimensions") or "[]")
-    return rows
-
-
-@app.get("/api/visual/audits/{aid}")
-def get_visual_audit(aid: int):
-    r = db.one("SELECT * FROM visual_audits WHERE id=?", (aid,))
-    if not r:
-        raise HTTPException(404, "视觉审图记录不存在")
-    return _visual_out(r)
-
-
-@app.delete("/api/visual/audits/{aid}")
-def delete_visual_audit(aid: int):
-    db.execute("DELETE FROM visual_audits WHERE id=?", (aid,))
-    return {"ok": True}
-
-
-@app.get("/api/visual/audits/{aid}/export")
-def export_visual_audit(aid: int):
-    r = db.one("SELECT * FROM visual_audits WHERE id=?", (aid,))
-    if not r:
-        raise HTTPException(404, "视觉审图记录不存在")
-    audit = _visual_out(r)
-    data = report.build_visual_report(audit)
-    fname = quote(report.visual_report_filename(audit))
-    return Response(
-        data,
-        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        headers={"Content-Disposition": f"attachment; filename=visual_audit.docx; filename*=UTF-8''{fname}"},
     )
 
 
@@ -1434,24 +1310,38 @@ def list_orders(q: str = ""):
         by_order.setdefault(key, {"manual": [], "label": []})
         if r["category"] in ("manual", "label"):
             by_order[key][r["category"]].append(r)
+    con_rows = db.query(
+        """SELECT id,order_no,conflict_count,partial_count,match_count,created_at
+           FROM consistency_audits WHERE order_no != '' ORDER BY id DESC""")
+    con_by_order = {}
+    for c in con_rows:
+        key = (c["order_no"] or "").lower()
+        con_by_order.setdefault(key, []).append(c)
     for o in orders:
-        grp = by_order.get(o["order_no"].lower(), {"manual": [], "label": []})
+        ok = o["order_no"].lower()
+        grp = by_order.get(ok, {"manual": [], "label": []})
         o["manual_count"] = len(grp["manual"])
         o["label_count"] = len(grp["label"])
         o["manual_latest"] = grp["manual"][0] if grp["manual"] else None
         o["label_latest"] = grp["label"][0] if grp["label"] else None
+        cgrp = con_by_order.get(ok, [])
+        o["consistency_count"] = len(cgrp)
+        o["consistency_latest"] = cgrp[0] if cgrp else None
     return orders
 
 
 @app.get("/api/orders/{order_no}")
 def get_order(order_no: str):
-    o = db.one("SELECT * FROM orders WHERE order_no=?", (order_no.strip(),))
+    o = db.one("SELECT * FROM orders WHERE order_no=? COLLATE NOCASE", (order_no.strip(),))
     if not o:
         raise HTTPException(404, "单号不存在")
     recs = db.query(
         "SELECT * FROM history WHERE order_no=? COLLATE NOCASE ORDER BY round DESC, id DESC", (o["order_no"],))
     o["manual"] = [_hist_out(r) for r in recs if r["category"] == "manual"]
     o["label"] = [_hist_out(r) for r in recs if r["category"] == "label"]
+    con_recs = db.query(
+        "SELECT * FROM consistency_audits WHERE order_no=? COLLATE NOCASE ORDER BY id DESC", (o["order_no"],))
+    o["consistency_audits"] = [_audit_out(r) for r in con_recs]
     return o
 
 
@@ -1696,6 +1586,50 @@ def render_uploaded_pdf_page(fid: str, page_no: int, dpi: int = 160, highlight_q
     except ValueError as e:
         raise HTTPException(400, str(e))
     return Response(png, media_type="image/png", headers={"Cache-Control": "private, max-age=300"})
+
+
+@app.get("/api/files/{fid}/page/{page_no}/meta")
+def get_uploaded_pdf_page_meta(fid: str, page_no: int):
+    path = _upload_path(fid)
+    if parsers.kind_of(path) != "pdf":
+        raise HTTPException(400, "该文件不是 PDF，无法读取物理页面尺寸")
+    try:
+        return parsers.get_pdf_page_meta(path, page_no)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/files/{fid}/page/{page_no}/crop")
+def crop_uploaded_pdf_page(
+    fid: str,
+    page_no: int,
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    max_edge: int = 2000,
+):
+    path = _upload_path(fid)
+    if parsers.kind_of(path) != "pdf":
+        raise HTTPException(400, "该文件不是 PDF，无法局部放大裁切")
+    try:
+        png, meta = parsers.render_pdf_page_crop(path, page_no, x0, y0, x1, y1, max_edge=max_edge)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return Response(
+        png,
+        media_type="image/png",
+        headers={
+            "Cache-Control": "private, max-age=120",
+            "X-Crop-Width-MM": str(meta["crop_width_mm"]),
+            "X-Crop-Height-MM": str(meta["crop_height_mm"]),
+            "X-Page-Width-MM": str(meta["page_width_mm"]),
+            "X-Page-Height-MM": str(meta["page_height_mm"]),
+            "X-Image-Width": str(meta["pixel_width"]),
+            "X-Image-Height": str(meta["pixel_height"]),
+            "X-Crop-Box": f"{meta['x0']},{meta['y0']},{meta['x1']},{meta['y1']}",
+        },
+    )
 
 
 @app.get("/api/history/{hid}/page/{page_no}")

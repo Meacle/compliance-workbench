@@ -159,24 +159,31 @@ PRODUCT_PROFILE_PROMPT = r"""你是一名轻工产品合规审核工程师。请
 }
 严禁臆测未在文本中出现的关键配置；不确定时填“未提及”。"""
 
-CONSISTENCY_AUDIT_PROMPT = r"""你是一名资深的轻工产品第三方实验室（SGS）合规审核专家。你的任务是对客户提交的多份产品载体文件（说明书、铭牌/警告标签、彩盒/外箱展开图、测试申请单/规格表）执行【跨载体“参数打架”一致性稽核】。
+CONSISTENCY_DIMENSIONS = [
+    {"key": "model", "label": "型号/货号", "desc": "Model / Item No."},
+    {"key": "max_load", "label": "最大载重/用户体重", "desc": "Max User Weight / Load"},
+    {"key": "electrical", "label": "电气与动力参数", "desc": "Motor Power / Voltage / Battery / Speed Limit，如 EPAC 250 W / 25 km/h"},
+    {"key": "age_class", "label": "适用年龄/身高/使用等级", "desc": "Age / Height / Class H vs S / Riding Category"},
+    {"key": "standard", "label": "执行标准号与年份", "desc": "Standard & Year，如 EN ISO 20957-1:2024 / ISO 4210-2:2023"},
+    {"key": "manufacturer", "label": "制造商名称与地址", "desc": "Manufacturer"},
+    {"key": "importer", "label": "进口商/欧代/英代信息", "desc": "Importer / EU GPSR Responsible Person / UKRP"},
+    {"key": "warnings_torque", "label": "关键警告数值与组装扭矩", "desc": "Key Warning Values / Torque"},
+]
+CONSISTENCY_DIM_MAP = {d["key"]: d for d in CONSISTENCY_DIMENSIONS}
 
-请重点围绕以下 8 大必查维度（以及用户附加的自定义维度）逐一抽取各载体的原始参数并判断是否冲突：
-1. 型号/货号 (Model / Item No.)
-2. 最大载重/用户体重 (Max User Weight / Load)
-3. 电气与动力参数 (Motor Power / Voltage / Battery / Speed Limit，如 EPAC 250 W / 25 km/h)
-4. 适用年龄/身高/使用等级 (Age / Height / Class H vs S / Riding Category)
-5. 执行标准号与年份 (Standard & Year，如 EN ISO 20957-1:2024 / ISO 4210-2:2023)
-6. 制造商名称与地址 (Manufacturer)
-7. 进口商 / 欧代 / 英代信息 (Importer / EU GPSR Responsible Person / UKRP)
-8. 关键警告数值与组装扭矩 (Key Warning Values / Torque)
+CONSISTENCY_RULES_PROMPT = r"""你是一名资深的轻工产品第三方实验室（SGS）合规审核专家。你的任务是对客户提交的多份产品载体文件（说明书、铭牌/警告标签、彩盒/外箱展开图、测试申请单/规格表）执行【跨载体“参数打架”一致性稽核】。
 
-判定规则：
-- CONFLICT（冲突）：两份及以上载体对同一参数给出了不一致的数值、单位换算后不等价、标准号/年份不同、型号拼写差异或公司名地址不一致。注意自动执行合理单位换算后再判等价（例如 100 kg ≈ 220 lb 或 220.46 lb 视为等价 MATCH；但 100 kg vs 250 lb 或 100 kg vs 120 kg 必须判 CONFLICT）。
-- PARTIAL（缺失/仅单方标明）：仅部分载体提供了该项信息，其他应标载体未提及（说明缺少哪个载体）。
-- MATCH（一致）：两份及以上载体均提供且内容/换算数值一致。
-- NA（均未提及）：所有上传载体均未涉及该维度。
+核心审核规则：
+1. 严格围绕系统本次指定的【必查维度】以及用户附加的【自定义增补维度】逐一抽取各载体的原始参数，未指定的维度不要强行输出。
+2. CONFLICT（冲突）：两份及以上载体对同一参数给出了不一致的数值、单位换算后不等价、标准号/年份不同、型号拼写差异或公司名地址不一致。注意自动执行合理单位换算后再判等价（例如 100 kg ≈ 220 lb 或 220.46 lb 视为等价 MATCH；但 100 kg vs 250 lb 或 100 kg vs 120 kg 必须判 CONFLICT）。
+3. PARTIAL（缺失/仅单方标明）：仅部分载体提供了该项信息，其他应标载体未提及（说明缺少哪个载体）。
+4. MATCH（一致）：两份及以上载体均提供且内容/换算数值一致。
+5. NA（均未提及）：所有上传载体均未涉及该维度。
+6. 严禁编造原文中不存在的参数或页码；原文摘录尽量保留原语言。"""
 
+CONSISTENCY_SCHEMA_SUFFIX = r"""
+
+【输出格式硬性约束（系统自动追加，请勿修改或省略任何字段）】
 只输出一个 JSON 对象，不要输出解释文字或 Markdown 代码围栏：
 {
   "summary": {
@@ -202,43 +209,35 @@ CONSISTENCY_AUDIT_PROMPT = r"""你是一名资深的轻工产品第三方实验�
       "analysis": "中文比对说明（含单位换算过程、差异点与建议统一方式）"
     }
   ]
-}
-"""
+}"""
 
-VLM_VISUAL_AUDIT_PROMPT = r"""你是一名资深的轻工产品第三方实验室（SGS）视觉合规审图专家。你将收到客户提交的产品铭牌/警告贴纸照片，或包含爆炸图、安装图、安全图标的 PDF 高清页面截图。
+CONSISTENCY_AUDIT_PROMPT = CONSISTENCY_RULES_PROMPT + CONSISTENCY_SCHEMA_SUFFIX
+DEFAULT_PROMPTS["consistency"] = CONSISTENCY_RULES_PROMPT
 
-请仅针对用户勾选的专项核查维度执行视觉审图（若未限定则覆盖全部 4 项）：
-1. nameplate（铭牌/警告贴纸实图识读）：完整识读反光/金属蚀刻/弧面贴纸上的型号、电气/载重参数、警示信号词、制造商/地址及印刷模糊、掉色、反光遮挡风险。
-2. pictogram（必备安全象形图核查）：核查常见安全图标是否齐全、对比度与外框是否清晰（如 ISO 7010 M002 必读说明书蓝色小人、W001 通用警告三角、夹伤/挤压警告、WEEE 叉掉的垃圾桶、电池回收标等）。
-3. mark_geometry（法规标志几何外观初筛）：检查 CE / UKCA / 认证标志比例是否存在肉眼明显拉伸、压扁、缺笔、间距错误或非标准字体替换。
-4. figure_ref（图文编号一致性核查）：对比爆炸图/安装图上的可见标注编号（如 Fig. 3、A/B/1/2）与同页或用户提供的正文步骤引用编号，抓出“文字引用了编号 B 但图中缺失 B”或编号错位。
 
-【严苛防幻觉物理尺寸红线（绝对遵守）】
-- 对于无物理标尺参照的照片或截图，**严禁编造任何毫米（mm）级高度、线宽或面积数值**！
-- 凡涉及法规硬性物理尺寸要求（例如 `CE 标志高度 ≥ 5 mm`、`警告文字字高 ≥ 2.4 mm`、`象形图最小直径`），必须将该项 `status` 标为 `"MANUAL_VERIFY"`，并在 `physical_size_note` 中明确写出：`⚠️ 物理尺寸需实物卡尺或矢量源文件复核`。
-
-只输出一个 JSON 对象，不要输出解释文字或 Markdown 代码围栏：
-{
-  "summary": {
-    "overall_comment": "2-4句中文总结：点出最关键的视觉缺口、图标风险及必须人工实测复核的尺寸项",
-    "pass_count": 0,
-    "fail_count": 0,
-    "warning_count": 0,
-    "manual_verify_count": 0
-  },
-  "findings": [
-    {
-      "dimension": "nameplate | pictogram | mark_geometry | figure_ref 四选一",
-      "item": "具体检查项名称（如 ISO 7010 M002 必读说明书图标 / CE 标志几何比例）",
-      "status": "PASS | FAIL | WARNING | MANUAL_VERIFY 四选一",
-      "location": "来源文件名与页码或图片区域（如 铭牌右上角 / P.4 Fig.3）",
-      "detail": "客观视觉观察描述（含识读到的完整字符、缺失细节或编号差异）",
-      "physical_size_note": "若涉及毫米级物理尺寸要求，填 '⚠️ 物理尺寸需实物卡尺或矢量源文件复核'，否则留空",
-      "suggestion": "简明中文整改建议或人工复核动作"
-    }
-  ]
-}
-"""
+def build_consistency_system_prompt(
+    rules_text: str,
+    selected_dims: list[str] | None = None,
+    custom_fields: list[str] | None = None,
+) -> str:
+    """将用户可编辑的业务规则与受保护的维度清单 + 严格 JSON Schema 约束拼接。"""
+    base = (rules_text or CONSISTENCY_RULES_PROMPT).strip()
+    if selected_dims is None:
+        dims = list(CONSISTENCY_DIMENSIONS)
+    else:
+        dims = [CONSISTENCY_DIM_MAP[k] for k in selected_dims if k in CONSISTENCY_DIM_MAP]
+    dim_lines = []
+    for i, d in enumerate(dims, 1):
+        dim_lines.append(f"{i}. {d['label']} ({d['desc']})")
+    if custom_fields:
+        offset = len(dim_lines)
+        for j, cf in enumerate(custom_fields, 1):
+            dim_lines.append(f"{offset + j}. {cf}（自定义维度）")
+    dim_block = (
+        "\n\n【本次勾选的必查维度（请严格仅围绕以下维度输出 rows，未勾选的维度不要输出）】\n"
+        + ("\n".join(dim_lines) if dim_lines else "（无）")
+    )
+    return base + dim_block + CONSISTENCY_SCHEMA_SUFFIX
 
 
 def format_feedback_rules_addon(rules: list[dict], max_item_chars: int = 360) -> str:

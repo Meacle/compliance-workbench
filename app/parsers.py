@@ -700,71 +700,79 @@ def extract_profile_sample_text(files: list[dict], max_pages: int = 6, max_chars
     return "\n\n".join(chunks)
 
 
-def _to_highres_jpeg_b64(img: Image.Image, max_side: int = 2048, quality: int = 92) -> str:
-    if img.mode in ("RGBA", "LA", "P"):
-        bg = Image.new("RGB", img.size, (255, 255, 255))
-        if img.mode == "P":
-            img = img.convert("RGBA")
-        mask = img.split()[-1] if img.mode in ("RGBA", "LA") else None
-        bg.paste(img, mask=mask)
-        img = bg
-    elif img.mode != "RGB":
-        img = img.convert("RGB")
-    w, h = img.size
-    if max(w, h) > max_side:
-        scale = max_side / float(max(w, h))
-        img = img.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.LANCZOS)
-    buf = io.BytesIO()
-    img.save(buf, format="JPEG", quality=quality)
-    return base64.b64encode(buf.getvalue()).decode("ascii")
+def get_pdf_page_meta(pdf_path: Path, page_no: int) -> dict:
+    """读取 PDF 指定物理页尺寸（pt 与精确 mm，自动适配旋转与 CropBox）。"""
+    with open_pdf(pdf_path) as d:
+        total = d.page_count
+        if not (1 <= page_no <= total):
+            raise ValueError(f"页码超出范围：第 {page_no} 页（共 {total} 页）")
+        page = d[page_no - 1]
+        rect = page.rect
+        w_pt = float(rect.width)
+        h_pt = float(rect.height)
+        is_vector = bool((page.get_text() or "").strip())
+        return {
+            "page_no": page_no,
+            "total_pages": total,
+            "width_pt": round(w_pt, 3),
+            "height_pt": round(h_pt, 3),
+            "width_mm": round(w_pt * 25.4 / 72.0, 2),
+            "height_mm": round(h_pt * 25.4 / 72.0, 2),
+            "rotation": int(page.rotation or 0),
+            "is_vector": is_vector,
+        }
 
 
-def build_highres_visual_parts(
-    files: list[dict], dpi: int = 190, max_side: int = 2048, max_pages: int = 8
-) -> tuple[list[dict], int]:
-    """VLM 专项视觉审图高清载荷构建（180~200 DPI，长边 <= 2048px，单次最多 8 页）。"""
-    dpi = max(120, min(220, int(dpi)))
-    parts: list[dict] = []
-    n_img = 0
-    total_visual_units = 0
+def render_pdf_page_crop(
+    pdf_path: Path,
+    page_no: int,
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    max_edge: int = 2000,
+) -> tuple[bytes, dict]:
+    """按归一化矩形 [0,1] 对 PDF 指定页进行局部高清 clip 渲染并返回精确物理宽高（mm）。"""
+    if not all(isinstance(v, (int, float)) for v in (x0, y0, x1, y1)):
+        raise ValueError("裁切坐标必须是数字")
+    if x0 < 0.0 or y0 < 0.0 or x1 > 1.0 or y1 > 1.0 or x1 <= x0 or y1 <= y0:
+        raise ValueError("裁切框参数越界或无效（要求 0 <= x0 < x1 <= 1 且 0 <= y0 < y1 <= 1）")
+    if (x1 - x0) < 0.005 or (y1 - y0) < 0.005:
+        raise ValueError("裁切区域过小，请拉取更大的矩形区域")
+    max_edge = max(300, min(2400, int(max_edge)))
 
-    for f in files:
-        path = Path(f["path"])
-        name = f["name"]
-        kind = kind_of(path)
-        if kind == "pdf":
-            with open_pdf(path) as d:
-                total = d.page_count
-                pages = parse_page_range(f.get("range"), total) if f.get("range") else list(range(1, total + 1))
-                total_visual_units += len(pages)
-                if total_visual_units > max_pages:
-                    raise ValueError(f"VLM 高清视觉审图单次最多支持 {max_pages} 页/张图（当前选择 {total_visual_units} 页），请缩小 PDF 页码范围")
-                for p in pages:
-                    page = d[p - 1]
-                    pix = page.get_pixmap(dpi=dpi, alpha=False)
-                    im = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
-                    b64 = _to_highres_jpeg_b64(im, max_side=max_side)
-                    n_img += 1
-                    txt = (page.get_text() or "").strip()
-                    note = f"【高清图片 {n_img}】来源：{name} 第 {p} 页（{dpi} DPI 高清渲染）"
-                    if txt:
-                        note += f"\n（同页矢量参考文字，供核对图文编号：\n{txt[:2500]}\n）"
-                    parts.append({"type": "text", "text": note})
-                    parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
-        elif kind == "image":
-            total_visual_units += 1
-            if total_visual_units > max_pages:
-                raise ValueError(f"VLM 高清视觉审图单次最多支持 {max_pages} 页/张图（当前选择 {total_visual_units}）")
-            with Image.open(path) as im:
-                b64 = _to_highres_jpeg_b64(im, max_side=max_side)
-            n_img += 1
-            parts.append({"type": "text", "text": f"【高清图片 {n_img}】来源：铭牌/贴纸图片 {name}"})
-            parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
-        else:
-            raise ValueError(f"VLM 视觉审图仅支持图片（PNG/JPG/WEBP）或 PDF 文件，不支持：{name}")
-    if n_img == 0:
-        raise ValueError("未读取到可用于视觉审图的图片或 PDF 页面")
-    return parts, n_img
+    with open_pdf(pdf_path) as d:
+        total = d.page_count
+        if not (1 <= page_no <= total):
+            raise ValueError(f"页码超出范围：第 {page_no} 页（共 {total} 页）")
+        page = d[page_no - 1]
+        pr = page.rect
+        clip = fitz.Rect(
+            pr.x0 + x0 * pr.width,
+            pr.y0 + y0 * pr.height,
+            pr.x0 + x1 * pr.width,
+            pr.y0 + y1 * pr.height,
+        )
+        # 计算高清晰缩放比，确保长边不超过 max_edge 防内存溢出
+        long_pt = max(clip.width, clip.height, 1.0)
+        zoom = min(16.0, max_edge / long_pt)
+        mat = fitz.Matrix(zoom, zoom)
+        pix = page.get_pixmap(matrix=mat, clip=clip, alpha=False)
+        png_bytes = pix.tobytes("png")
+        meta = {
+            "page_no": page_no,
+            "x0": round(float(x0), 6),
+            "y0": round(float(y0), 6),
+            "x1": round(float(x1), 6),
+            "y1": round(float(y1), 6),
+            "page_width_mm": round(float(pr.width) * 25.4 / 72.0, 2),
+            "page_height_mm": round(float(pr.height) * 25.4 / 72.0, 2),
+            "crop_width_mm": round(float(clip.width) * 25.4 / 72.0, 2),
+            "crop_height_mm": round(float(clip.height) * 25.4 / 72.0, 2),
+            "pixel_width": int(pix.width),
+            "pixel_height": int(pix.height),
+        }
+        return png_bytes, meta
 
 
 MANUAL_LABEL_CLAUSE_RE = re.compile(
