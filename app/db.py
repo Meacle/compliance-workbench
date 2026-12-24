@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
 CREATE TABLE IF NOT EXISTS api_configs(
   id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, base_url TEXT NOT NULL,
   api_key TEXT DEFAULT '', models TEXT DEFAULT '[]', model TEXT DEFAULT '',
+  text_only INTEGER DEFAULT 0,
   is_active INTEGER DEFAULT 0, created_at TEXT);
 CREATE TABLE IF NOT EXISTS standards(
   id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL, category TEXT NOT NULL,
@@ -81,6 +82,9 @@ def init():
     c = connect()
     try:
         c.executescript(SCHEMA)
+        cfg_cols = {r[1] for r in c.execute("PRAGMA table_info(api_configs)").fetchall()}
+        if "text_only" not in cfg_cols:
+            c.execute("ALTER TABLE api_configs ADD COLUMN text_only INTEGER DEFAULT 0")
         cols = {r[1] for r in c.execute("PRAGMA table_info(history)").fetchall()}
         for col, ddl in (
             ("standard_content", "TEXT DEFAULT ''"),

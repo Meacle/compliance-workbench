@@ -2,6 +2,7 @@
 import base64
 import io
 import re
+from collections import Counter
 from pathlib import Path
 
 import pymupdf as fitz  # PyMuPDF（新版推荐的导入名）
@@ -9,7 +10,7 @@ import openpyxl
 from docx import Document
 from docx.table import Table
 from docx.text.paragraph import Paragraph
-from PIL import Image
+from PIL import Image, ImageDraw
 
 IMG_EXT = {".png", ".jpg", ".jpeg", ".webp"}
 ALLOWED_EXT = IMG_EXT | {".pdf", ".docx", ".xlsx"}
@@ -134,12 +135,282 @@ def xlsx_extract(path):
     return "\n".join(lines), images
 
 
+_EU_STOPWORDS = {
+    "EN": {
+        "the", "and", "for", "with", "that", "this", "from", "are", "not", "before",
+        "must", "shall", "should", "warning", "use", "only", "do", "your", "when", "can",
+        "will", "have", "may", "read", "instructions", "manual", "safety", "maximum",
+    },
+    "DE": {
+        "und", "der", "die", "das", "ist", "mit", "für", "nicht", "sie", "von", "auf",
+        "ein", "eine", "den", "dem", "des", "zu", "bei", "vor", "nur", "nach", "oder",
+        "werden", "wird", "bitte", "achtung", "warnung", "anleitung", "lesen", "über",
+    },
+    "FR": {
+        "les", "des", "est", "une", "pour", "dans", "sur", "pas", "avec", "plus", "vous",
+        "par", "qui", "que", "aux", "son", "ses", "cette", "cet", "sont", "ne", "ou",
+        "être", "avant", "lire", "notice", "attention", "avertissement", "sans", "tout",
+    },
+    "ES": {
+        "los", "las", "del", "una", "por", "para", "con", "que", "como", "más", "sus",
+        "este", "esta", "pero", "sin", "antes", "usar", "solo", "sobre", "entre", "puede",
+        "debe", "leer", "instrucciones", "advertencia", "precaución", "peligro", "manual",
+    },
+    "IT": {
+        "gli", "delle", "della", "degli", "nel", "nella", "che", "per", "con", "non",
+        "una", "sono", "come", "più", "prima", "solo", "senza", "può", "deve", "questo",
+        "questa", "leggere", "istruzioni", "avvertenza", "attenzione", "pericolo", "uso",
+    },
+    "NL": {
+        "het", "een", "van", "dat", "niet", "zijn", "voor", "met", "maar", "aan", "door",
+        "over", "onder", "geen", "alleen", "voor", "u", "uw", "gebruik", "lees", "deze",
+        "dit", "kan", "moet", "worden", "waarschuwing", "let", "op", "handleiding",
+    },
+    "PL": {
+        "jest", "nie", "oraz", "przez", "dla", "lub", "przy", "przed", "tylko", "może",
+        "należy", "tego", "tej", "tych", "które", "który", "się", "aby", "jako", "podczas",
+        "instrukcja", "uwaga", "ostrzeżenie", "użytkowania", "proszę", "zawsze",
+    },
+    "PT": {
+        "dos", "das", "uma", "por", "para", "com", "que", "não", "mais", "como", "pela",
+        "pelo", "esta", "este", "sem", "antes", "usar", "apenas", "sobre", "entre", "pode",
+        "deve", "ler", "instruções", "aviso", "atenção", "perigo", "manual", "uso",
+    },
+}
+
+_SIGNAL_WORD_RE = re.compile(r"\b(WARNING|DANGER|CAUTION|NOTICE)\b|警告|危险|注意", re.I)
+_CAP_HEIGHT_MM_FACTOR = 0.71 * 0.3528  # 1 pt = 0.3528 mm; 大写字高经验系数 0.71
+
+
+def _format_page_ranges(pages: list[int]) -> str:
+    if not pages:
+        return ""
+    s = sorted(set(pages))
+    parts = []
+    start = prev = s[0]
+    for p in s[1:]:
+        if p == prev + 1:
+            prev = p
+        else:
+            parts.append(f"{start}-{prev}" if start != prev else str(start))
+            start = prev = p
+    parts.append(f"{start}-{prev}" if start != prev else str(start))
+    return ", ".join(parts)
+
+
+def detect_page_language(text: str) -> str:
+    """轻量级零外部依赖单页语种识别。"""
+    t = (text or "").strip()
+    compact = re.sub(r"\s+", "", t)
+    if len(compact) < 15:
+        return "IMG/UNKNOWN"
+
+    # 统计非拉丁文字字符数
+    zh = len(re.findall(r"[\u4e00-\u9fff]", compact))
+    ja = len(re.findall(r"[\u3040-\u30ff]", compact))
+    ko = len(re.findall(r"[\uac00-\ud7af]", compact))
+    ru = len(re.findall(r"[\u0400-\u04ff]", compact))
+
+    if ja >= 5:
+        return "JA"
+    if ko >= 5:
+        return "KO"
+    if ru >= 8:
+        return "RU"
+    if zh >= 8 and zh / max(1, len(compact)) >= 0.08:
+        return "ZH"
+
+    words = re.findall(r"[a-zA-ZÀ-ÿąęćłńóśźżĄĘĆŁŃÓŚŹŻ]{2,}", t.lower())
+    if len(words) < 4:
+        return "IMG/UNKNOWN"
+
+    scores = {}
+    for lang, sw in _EU_STOPWORDS.items():
+        score = sum(1 for w in words if w in sw)
+        if score > 0:
+            scores[lang] = score
+
+    # 特殊变音字符加权辅助区分德/法/西/意/波/葡
+    if re.search(r"[äöüß]", t.lower()):
+        scores["DE"] = scores.get("DE", 0) + 2
+    if re.search(r"[œçàâêîôûéèëïù]", t.lower()):
+        scores["FR"] = scores.get("FR", 0) + 1.5
+    if re.search(r"[ñ¿¡]", t.lower()):
+        scores["ES"] = scores.get("ES", 0) + 3
+    if re.search(r"[ąćęłńóśźż]", t.lower()):
+        scores["PL"] = scores.get("PL", 0) + 3
+    if re.search(r"[ãõ]", t.lower()):
+        scores["PT"] = scores.get("PT", 0) + 3
+
+    if not scores:
+        return "EN" if sum(1 for w in words if w.isascii()) / len(words) > 0.8 else "IMG/UNKNOWN"
+
+    best_lang, best_score = max(scores.items(), key=lambda kv: kv[1])
+    if best_score < 2 and len(words) < 12:
+        return "EN" if sum(1 for w in words if w.isascii()) / len(words) > 0.9 else "IMG/UNKNOWN"
+    return best_lang
+
+
+def detect_pdf_page_languages(pdf_path) -> dict:
+    """按页识别 PDF 语种，返回每页主语种、按语种聚合页码区间及连续区间段。"""
+    pages_info = []
+    by_lang: dict[str, list[int]] = {}
+    segments = []
+
+    with open_pdf(pdf_path) as d:
+        total = d.page_count
+        for i in range(total):
+            pno = i + 1
+            lang = detect_page_language(d[i].get_text())
+            pages_info.append({"page": pno, "lang": lang})
+            by_lang.setdefault(lang, []).append(pno)
+            if segments and segments[-1]["lang"] == lang:
+                segments[-1]["pages"].append(pno)
+            else:
+                segments.append({"lang": lang, "pages": [pno]})
+
+    for seg in segments:
+        seg["range"] = _format_page_ranges(seg["pages"])
+        seg["count"] = len(seg["pages"])
+
+    summary = [
+        {"lang": lang, "pages": plist, "range": _format_page_ranges(plist), "count": len(plist)}
+        for lang, plist in by_lang.items()
+    ]
+    return {"total_pages": total, "pages": pages_info, "summary": summary, "segments": segments}
+
+
+def extract_pdf_page_typography(page, page_no: int) -> str:
+    """提取 PyMuPDF 矢量排版特征（字号 pt / 估算物理字高 mm / 加粗 / 警示词位置）。
+
+    对无矢量文字层的纯扫描页明确输出 SCAN_PAGE 警示，绝不捏造字号。
+    """
+    try:
+        info = page.get_text("dict")
+    except Exception:
+        return "[SCAN_PAGE: 无矢量字号信息，物理字高需人工卡尺复核]"
+
+    page_h = float(page.rect.height or 1.0)
+    sizes: list[float] = []
+    bold_count = 0
+    total_spans = 0
+    signals: list[str] = []
+    seen_sig: set[tuple[str, str]] = set()
+
+    for block in info.get("blocks", []):
+        if block.get("type") != 0:
+            continue
+        for line in block.get("lines", []):
+            for span in line.get("spans", []):
+                txt = (span.get("text") or "").strip()
+                if not txt:
+                    continue
+                size_pt = round(float(span.get("size") or 0.0), 1)
+                if size_pt <= 0:
+                    continue
+                flags = int(span.get("flags") or 0)
+                font_name = str(span.get("font") or "")
+                is_bold = bool(flags & 16) or any(k in font_name.lower() for k in ("bold", "black", "heavy", "semibold"))
+                sizes.append(size_pt)
+                total_spans += 1
+                if is_bold:
+                    bold_count += 1
+
+                if _SIGNAL_WORD_RE.search(txt):
+                    bbox = span.get("bbox") or (0, 0, 0, 0)
+                    y_ratio = (float(bbox[1]) + float(bbox[3])) / 2.0 / page_h
+                    pos = "顶部" if y_ratio < 0.30 else ("底部" if y_ratio > 0.72 else "中部")
+                    if page_no == 1:
+                        pos = f"首页/封面-{pos}"
+                    match = _SIGNAL_WORD_RE.search(txt).group(0).upper()
+                    sig_key = (match, pos)
+                    if sig_key not in seen_sig and len(signals) < 6:
+                        seen_sig.add(sig_key)
+                        est_mm = round(size_pt * _CAP_HEIGHT_MM_FACTOR, 2)
+                        b_str = "加粗" if is_bold else "常规"
+                        signals.append(f"{match}({pos}, {size_pt}pt≈{est_mm}mm, {b_str})")
+
+    if total_spans == 0 or not sizes:
+        return "[SCAN_PAGE: 无矢量字号信息，物理字高需人工卡尺复核]"
+
+    max_pt = max(sizes)
+    common_pt = Counter(sizes).most_common(1)[0][0]
+    max_mm = round(max_pt * _CAP_HEIGHT_MM_FACTOR, 2)
+    common_mm = round(common_pt * _CAP_HEIGHT_MM_FACTOR, 2)
+    parts = [
+        f"常见字号 {common_pt}pt(≈{common_mm}mm)",
+        f"最大字号 {max_pt}pt(≈{max_mm}mm)",
+        f"加粗片段 {bold_count}/{total_spans}",
+    ]
+    if page_no == 1:
+        parts.append("首页/封面")
+    if signals:
+        parts.append("警示词: " + "; ".join(signals))
+    return "[TYPOGRAPHY(矢量估算): " + " | ".join(parts) + "]"
+
+
+def _find_highlight_rects(page, query_str: str) -> list:
+    """在 PDF 页面上搜索证据短语坐标；整句未命中时降级拆取 4~8 词核心子串匹配。"""
+    raw = (query_str or "").strip()
+    if not raw:
+        return []
+    phrases = [p.strip() for p in re.split(r"\s*\|\|\s*|\r?\n+", raw) if p.strip()]
+    rects = []
+    seen = set()
+
+    def _add_rects(found):
+        for r in found:
+            key = (round(r.x0, 1), round(r.y0, 1), round(r.x1, 1), round(r.y1, 1))
+            if key not in seen:
+                seen.add(key)
+                rects.append(r)
+
+    for ph in phrases:
+        clean = re.sub(r"\s+", " ", ph).strip(" \"'“”‘’.,;:")
+        if len(clean) < 3:
+            continue
+        hits = page.search_for(clean)
+        if hits:
+            _add_rects(hits)
+            continue
+        # 降级：拆取 4~8 词核心子串匹配
+        words = clean.split()
+        if len(words) >= 4:
+            matched_sub = False
+            for win in (6, 4):
+                if len(words) < win:
+                    continue
+                step = max(1, win // 2)
+                for i in range(0, len(words) - win + 1, step):
+                    sub = " ".join(words[i:i + win])
+                    sub_hits = page.search_for(sub)
+                    if sub_hits:
+                        _add_rects(sub_hits)
+                        matched_sub = True
+                if matched_sub:
+                    break
+        elif len(clean) >= 6:
+            # 针对中文或无空格长串，取前/中段尝试
+            for sub in (clean[:16], clean[:10]):
+                sub_hits = page.search_for(sub)
+                if sub_hits:
+                    _add_rects(sub_hits)
+                    break
+    return rects
+
+
 def file_info(path: Path) -> dict:
-    """上传后立即返回的信息：类型、PDF 总页数、Word/Excel 内嵌图片数。"""
+    """上传后立即返回的信息：类型、PDF 总页数、PDF 语种摘要、Word/Excel 内嵌图片数。"""
     kind = kind_of(path)
     if kind == "pdf":
-        with open_pdf(path) as d:
-            return {"type": "pdf", "pages": d.page_count, "images": 0}
+        lang_info = detect_pdf_page_languages(path)
+        return {
+            "type": "pdf",
+            "pages": lang_info["total_pages"],
+            "images": 0,
+            "languages": lang_info["summary"],
+            "language_segments": lang_info["segments"],
+        }
     if kind == "image":
         with Image.open(path) as im:
             im.verify()
@@ -148,14 +419,37 @@ def file_info(path: Path) -> dict:
     return {"type": kind, "pages": 0, "images": len(imgs)}
 
 
-def render_pdf_page(path: Path, page_no: int, dpi: int = 160) -> bytes:
-    """按需将 PDF 指定页码（1 基）渲染为高清 PNG 字节流，供前端原页预览抽屉使用。"""
+def render_pdf_page(path: Path, page_no: int, dpi: int = 160, highlight_query: str = "") -> bytes:
+    """按需将 PDF 指定页码（1 基）渲染为高清 PNG 字节流；支持 highlight_query 红框高亮定位。"""
     dpi = max(72, min(int(dpi or 160), 300))
+    scale = dpi / 72.0
     with open_pdf(path) as d:
         if page_no < 1 or page_no > d.page_count:
             raise ValueError(f"页码 {page_no} 超出范围（该 PDF 共 {d.page_count} 页）")
-        pix = d[page_no - 1].get_pixmap(dpi=dpi, alpha=False)
-        return pix.tobytes("png")
+        page = d[page_no - 1]
+        pix = page.get_pixmap(dpi=dpi, alpha=False)
+        if not (highlight_query or "").strip():
+            return pix.tobytes("png")
+
+        rects = _find_highlight_rects(page, highlight_query)
+        if not rects:
+            return pix.tobytes("png")
+
+        base_img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples).convert("RGBA")
+        overlay = Image.new("RGBA", base_img.size, (0, 0, 0, 0))
+        draw = ImageDraw.Draw(overlay)
+        pad = max(2, int(round(2.5 * scale / 2.2)))
+        border_w = max(2, int(round(dpi / 60)))
+        for r in rects:
+            x0 = max(0, int(round(r.x0 * scale)) - pad)
+            y0 = max(0, int(round(r.y0 * scale)) - pad)
+            x1 = min(base_img.width - 1, int(round(r.x1 * scale)) + pad)
+            y1 = min(base_img.height - 1, int(round(r.y1 * scale)) + pad)
+            draw.rectangle([x0, y0, x1, y1], fill=(239, 68, 68, 56), outline=(220, 38, 38, 235), width=border_w)
+        out = Image.alpha_composite(base_img, overlay).convert("RGB")
+        buf = io.BytesIO()
+        out.save(buf, "PNG", optimize=True)
+        return buf.getvalue()
 
 
 def slice_page_batches(pages: list[int], batch_size: int = 5, overlap: int = 1) -> list[list[int]]:
@@ -245,14 +539,17 @@ def build_content(files, vision: bool, on_progress=None):
         if kind == "pdf":
             ranges[name] = (f.get("range") or "").strip() or f"全部（1-{total}）"
             if vision:
-                add_text(f"##### 文件：{name}（PDF，以下图片按 PDF 物理页码标注）")
+                add_text(f"##### 文件：{name}（PDF，以下图片按 PDF 物理页码标注，并附矢量排版摘要）")
                 with open_pdf(path) as d:
                     for p in pages:
                         done_units += 1
                         if on_progress:
                             on_progress(done_units, total_units, f"正在渲染第 {done_units} / {total_units} 页（{name} P.{p}）")
-                        pix = d[p - 1].get_pixmap(dpi=DPI, alpha=False)
+                        page = d[p - 1]
+                        typo = extract_pdf_page_typography(page, p)
+                        pix = page.get_pixmap(dpi=DPI, alpha=False)
                         img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+                        add_text(f"第 {p} 页排版：{typo}")
                         add_img(f"{name} 第 {p} 页（PDF 物理页码）", to_jpeg_b64(img))
             else:
                 text_parts = []
@@ -261,8 +558,10 @@ def build_content(files, vision: bool, on_progress=None):
                         done_units += 1
                         if on_progress:
                             on_progress(done_units, total_units, f"正在提取第 {done_units} / {total_units} 页文本（{name} P.{p}）")
-                        t = d[p - 1].get_text().strip() or "（本页无可提取文本，可能为扫描图片，建议使用视觉识图模式）"
-                        text_parts.append(f"=== 第 {p} 页 ===\n{t}")
+                        page = d[p - 1]
+                        typo = extract_pdf_page_typography(page, p)
+                        t = page.get_text().strip() or "（本页无可提取文本，可能为扫描图片，建议使用视觉识图模式）"
+                        text_parts.append(f"=== 第 {p} 页 ===\n{typo}\n{t}")
                 add_text(f"##### 文件：{name}（PDF，按物理页码标注）\n" + "\n\n".join(text_parts))
         elif kind == "image":
             done_units += 1

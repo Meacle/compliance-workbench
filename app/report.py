@@ -148,23 +148,31 @@ def _find_span(text: str, needle: str):
     return _search(text, needle) or _search(text.translate(_NORM_TRANS), needle.translate(_NORM_TRANS))
 
 
-def _issue_note(item: dict) -> tuple[str, str, str]:
+def _issue_note(item: dict) -> tuple[str, str, str, str]:
     st = _eff_status(item)
     label = "不符合" if st == "FAIL" else "不完整"
     gap = _ILLEGAL.sub("", (item.get("gap_analysis") or "").strip())
     if not gap or (item.get("status") in ("PASS", "NA") and re.fullmatch(r"(满足要求|符合要求|符合|适用性待确认)[。.]?", gap)):
         req = _ILLEGAL.sub("", (item.get("requirement_cn") or "").strip())
         gap = f"人工复核判定为{label}（要求：{req}）" if req else f"人工复核判定为{label}，请核查补充"
-    return st, label, gap
+    suggested = _ILLEGAL.sub("", (item.get("suggested_copy") or "").strip())
+    return st, label, gap, suggested
 
 
-def _append_note_para(doc, st: str, label: str, gap: str):
+def _append_note_para(doc, st: str, label: str, gap: str, suggested: str = ""):
     p = doc.add_paragraph()
     p.paragraph_format.left_indent = Cm(0.6)
     p.paragraph_format.space_before = Pt(0)
-    p.paragraph_format.space_after = Pt(4)
+    p.paragraph_format.space_after = Pt(2 if suggested else 4)
     _font(p.add_run(f"→ 【{label}】差异/缺失说明："), 9, bold=True, color=STATUS_COLOR[st])
     _font(p.add_run(gap), 9, bold=False, color=STATUS_COLOR[st])
+    if suggested:
+        p2 = doc.add_paragraph()
+        p2.paragraph_format.left_indent = Cm(0.6)
+        p2.paragraph_format.space_before = Pt(0)
+        p2.paragraph_format.space_after = Pt(4)
+        _font(p2.add_run("→ 推荐合规英文参考措辞："), 9, bold=True, color="1F3864")
+        _font(p2.add_run(suggested), 9, bold=False, color="1E40AF")
 
 
 def _append_highlighted_standard(doc, rec, items, title=None, show_desc=True):
@@ -186,8 +194,8 @@ def _append_highlighted_standard(doc, rec, items, title=None, show_desc=True):
                   color=STATUS_COLOR[st] if st in ("FAIL", "PARTIAL") else None,
                   highlight=WD_COLOR_INDEX.YELLOW if st in ("FAIL", "PARTIAL") else None)
             if st in ("FAIL", "PARTIAL"):
-                nst, label, gap = _issue_note(x)
-                _append_note_para(doc, nst, label, gap)
+                nst, label, gap, suggested = _issue_note(x)
+                _append_note_para(doc, nst, label, gap, suggested)
         return
 
     raw_lines = full_text.split("\n")
@@ -247,19 +255,19 @@ def _append_highlighted_standard(doc, rec, items, title=None, show_desc=True):
                       color=STATUS_COLOR[m] if m else None,
                       highlight=WD_COLOR_INDEX.YELLOW if m else None)
                 i = j
-        for nst, label, gap in notes:
-            _append_note_para(doc, nst, label, gap)
+        for nst, label, gap, suggested in notes:
+            _append_note_para(doc, nst, label, gap, suggested)
 
     if unmatched:
         _para(doc, "（以下不符合/不完整条款未能自动匹配到上方原文，附列于此：）", 9, True, "5D6D7E")
         for x in unmatched:
-            st, label, gap = _issue_note(x)
+            st, label, gap, suggested = _issue_note(x)
             t = _ILLEGAL.sub("", (x.get("standard_text") or x.get("requirement_cn") or "").strip())
             clause_prefix = f"[{x['clause']}] " if x.get("clause") else ""
             p = doc.add_paragraph()
             p.paragraph_format.space_after = Pt(1)
             _font(p.add_run(f"{clause_prefix}{t}"), 9.5, True, STATUS_COLOR[st], WD_COLOR_INDEX.YELLOW)
-            _append_note_para(doc, st, label, gap)
+            _append_note_para(doc, st, label, gap, suggested)
 
 
 def _init_doc():
@@ -365,8 +373,13 @@ def _append_record_body(doc, rec: dict, section_prefix: str = "", include_append
     issues = [x for x in items if _eff_status(x) in ("FAIL", "PARTIAL")]
     _heading(doc, h("三", "3", f"表一：不符合与不完整项整改清单（共 {len(issues)} 项）"))
     if issues:
-        t = _table(doc, ["序号", "条款号", "标准原文", "要求简述", "判定", "缺失点说明"],
-                   [1.2, 2.2, 8.5, 4.3, 2.8, 7.0])
+        has_suggested = any((x.get("suggested_copy") or "").strip() for x in issues)
+        if has_suggested:
+            t = _table(doc, ["序号", "条款号", "标准原文", "要求简述", "判定", "缺失点说明", "推荐合规英文参考措辞"],
+                       [1.0, 1.8, 5.8, 3.2, 2.2, 5.4, 6.6])
+        else:
+            t = _table(doc, ["序号", "条款号", "标准原文", "要求简述", "判定", "缺失点说明"],
+                       [1.2, 2.2, 8.5, 4.3, 2.8, 7.0])
         for i, x in enumerate(issues, 1):
             c = _add_row(t)
             st = _eff_status(x)
@@ -377,6 +390,8 @@ def _append_record_body(doc, rec: dict, section_prefix: str = "", include_append
             _write(c[3], x["requirement_cn"])
             _status_cell(c[4], st, manual=reviewed)
             _write(c[5], x["gap_analysis"], highlight=WD_COLOR_INDEX.YELLOW if fail else None)
+            if has_suggested:
+                _write(c[6], x.get("suggested_copy") or "-", 8.5, color="1E40AF")
             for cell in c:
                 _shade(cell, ROW_FILL[st])
         _fix_widths(t)

@@ -60,6 +60,7 @@ class ConfigIn(BaseModel):
     name: str
     base_url: str
     api_key: str = ""
+    text_only: bool = False
 
 
 class ModelIn(BaseModel):
@@ -75,6 +76,7 @@ def _cfg_out(r):
     r["models"] = json.loads(r["models"] or "[]")
     r["api_key_masked"] = _mask(r.pop("api_key") or "")
     r["is_active"] = bool(r["is_active"])
+    r["text_only"] = bool(r.get("text_only"))
     return r
 
 
@@ -95,8 +97,9 @@ def create_config(body: ConfigIn):
     if not body.name.strip() or not body.base_url.strip():
         raise HTTPException(400, "配置名称和 Base URL 不能为空")
     has_active = db.one("SELECT 1 FROM api_configs WHERE is_active=1")
-    cid = db.execute("INSERT INTO api_configs(name,base_url,api_key,is_active,created_at) VALUES(?,?,?,?,?)",
-                     (body.name.strip(), body.base_url.strip(), body.api_key.strip(), 0 if has_active else 1, db.now()))
+    cid = db.execute(
+        "INSERT INTO api_configs(name,base_url,api_key,text_only,is_active,created_at) VALUES(?,?,?,?,?,?)",
+        (body.name.strip(), body.base_url.strip(), body.api_key.strip(), 1 if body.text_only else 0, 0 if has_active else 1, db.now()))
     return _cfg_out(_get_cfg(cid))
 
 
@@ -105,7 +108,9 @@ def update_config(cid: int, body: ConfigIn):
     _get_cfg(cid)
     if not body.name.strip() or not body.base_url.strip():
         raise HTTPException(400, "配置名称和 Base URL 不能为空")
-    db.execute("UPDATE api_configs SET name=?, base_url=? WHERE id=?", (body.name.strip(), body.base_url.strip(), cid))
+    db.execute(
+        "UPDATE api_configs SET name=?, base_url=?, text_only=? WHERE id=?",
+        (body.name.strip(), body.base_url.strip(), 1 if body.text_only else 0, cid))
     if body.api_key.strip():  # 留空表示不修改原 Key
         db.execute("UPDATE api_configs SET api_key=? WHERE id=?", (body.api_key.strip(), cid))
     return _cfg_out(_get_cfg(cid))
@@ -364,10 +369,10 @@ def _prepare_check_context(body: CheckIn):
         raise HTTPException(400, "请先上传待核查文件")
 
     vision = body.mode != "text"
-    if vision and llm.is_deepseek_official(cfg, cfg["model"]):
+    if vision and llm.is_text_only_model(cfg.get("base_url", ""), cfg.get("model", ""), cfg):
         raise HTTPException(
             400,
-            "当前选用的是 DeepSeek 官方纯文本模型（不支持图片输入），请先切换为【纯文本】模式后再核查；若文件为纯图片或扫描件，请改用支持视觉的模型。",
+            "当前选用的是纯文本模型（或已勾选纯文本/无视觉开关，不支持图片输入），请先切换为【纯文本】模式后再核查；若文件为纯图片或扫描件，请改用支持视觉的模型。",
         )
 
     prev = None
@@ -805,22 +810,35 @@ def ask_history_chat(hid: int, body: ChatIn):
     )
 
 
-# ---------------- 模块 4：PDF 原页按需高清渲染 ----------------
+# ---------------- 模块 4：PDF 语种识别 & 原页按需高清渲染（支持证据红框高亮） ----------------
+
+@app.get("/api/files/{fid}/languages")
+def get_uploaded_pdf_languages(fid: str):
+    path = _upload_path(fid)
+    if parsers.kind_of(path) != "pdf":
+        raise HTTPException(400, "该文件不是 PDF，无法进行页级语种识别")
+    try:
+        return parsers.detect_pdf_page_languages(path)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
 
 @app.get("/api/files/{fid}/page/{page_no}")
-def render_uploaded_pdf_page(fid: str, page_no: int, dpi: int = 160):
+def render_uploaded_pdf_page(fid: str, page_no: int, dpi: int = 160, highlight_query: str = ""):
     path = _upload_path(fid)
     if parsers.kind_of(path) != "pdf":
         raise HTTPException(400, "该文件不是 PDF，无法按页渲染")
     try:
-        png = parsers.render_pdf_page(path, page_no, dpi=dpi)
+        png = parsers.render_pdf_page(path, page_no, dpi=dpi, highlight_query=highlight_query)
     except ValueError as e:
         raise HTTPException(400, str(e))
     return Response(png, media_type="image/png", headers={"Cache-Control": "private, max-age=300"})
 
 
 @app.get("/api/history/{hid}/page/{page_no}")
-def render_history_pdf_page(hid: int, page_no: int, file_id: str = "", file_name: str = "", dpi: int = 160):
+def render_history_pdf_page(
+    hid: int, page_no: int, file_id: str = "", file_name: str = "", dpi: int = 160, highlight_query: str = ""
+):
     rec = _get_hist(hid)
     refs = rec.get("file_refs") or []
     pdfs = [r for r in refs if r.get("type") == "pdf" and r.get("id")]
@@ -835,7 +853,7 @@ def render_history_pdf_page(hid: int, page_no: int, file_id: str = "", file_name
         target = pdfs[0]
     path = _upload_path(target["id"])
     try:
-        png = parsers.render_pdf_page(path, page_no, dpi=dpi)
+        png = parsers.render_pdf_page(path, page_no, dpi=dpi, highlight_query=highlight_query)
     except ValueError as e:
         raise HTTPException(400, str(e))
     return Response(png, media_type="image/png", headers={"Cache-Control": "private, max-age=300"})

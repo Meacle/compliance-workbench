@@ -520,11 +520,13 @@ function buildBilingualEmail(rec, items, includePartial = true) {
     cnLines.push(`   - 缺失/整改说明：${x.gap_analysis || x.requirement_cn}`);
     if (x.location && x.location !== '未找到') cnLines.push(`   - 当前定位：${x.location}`);
     if (x.standard_text) cnLines.push(`   - 标准原文要求：\n     ${x.standard_text.replace(/\n/g, '\n     ')}`);
+    if (x.suggested_copy) cnLines.push(`   - 推荐合规英文参考措辞 (Suggested Compliant Wording)：\n     ${x.suggested_copy.replace(/\n/g, '\n     ')}`);
     cnLines.push('');
 
     enLines.push(`${idx + 1}. Clause ${x.clause} [${stEn}]`);
     enLines.push(`   - Finding: ${x.gap_analysis || x.requirement_cn}`);
     if (x.standard_text) enLines.push(`   - Standard Requirement (Verbatim):\n     ${x.standard_text.replace(/\n/g, '\n     ')}`);
+    if (x.suggested_copy) enLines.push(`   - Suggested Compliant Wording:\n     ${x.suggested_copy.replace(/\n/g, '\n     ')}`);
     enLines.push('');
   });
 
@@ -538,20 +540,28 @@ function buildBilingualEmail(rec, items, includePartial = true) {
 
   const plain = [...cnLines, ...enLines].join('\n');
 
+  const hasSuggested = targets.some(x => (x.suggested_copy || '').trim());
   const rowsHtml = targets.map((x, idx) => {
     const isFail = x._st === 'FAIL';
     const badgeBg = isFail ? '#fee2e2' : '#fef3c7';
     const badgeFg = isFail ? '#b91c1c' : '#a16207';
     const stText = isFail ? '不符合 / Missing' : '不完整 / Incomplete';
+    const sugCell = hasSuggested
+      ? `<td style="border:1px solid #d4d4d8;padding:6px 8px;font-family:Calibri,Arial,sans-serif;background:#eff6ff;color:#1e3a8a;vertical-align:top;white-space:pre-wrap;">${escHtml(x.suggested_copy || '-')}</td>`
+      : '';
     return `<tr>
       <td style="border:1px solid #d4d4d8;padding:6px 8px;text-align:center;vertical-align:top;">${idx + 1}</td>
       <td style="border:1px solid #d4d4d8;padding:6px 8px;font-family:Consolas,monospace;vertical-align:top;white-space:nowrap;">${escHtml(x.clause)}</td>
       <td style="border:1px solid #d4d4d8;padding:6px 8px;vertical-align:top;"><span style="background:${badgeBg};color:${badgeFg};padding:2px 6px;border-radius:3px;font-weight:600;font-size:12px;">${stText}</span></td>
       <td style="border:1px solid #d4d4d8;padding:6px 8px;vertical-align:top;">${escHtml(x.gap_analysis || x.requirement_cn)}</td>
       <td style="border:1px solid #d4d4d8;padding:6px 8px;font-family:Calibri,Arial,sans-serif;background:#fefce8;vertical-align:top;white-space:pre-wrap;">${escHtml(x.standard_text || '')}</td>
+      ${sugCell}
     </tr>`;
   }).join('');
 
+  const sugTh = hasSuggested
+    ? `<th style="border:1px solid #18181b;padding:6px 8px;text-align:left;">Suggested Compliant Wording / 推荐合规英文参考措辞</th>`
+    : '';
   const html = `<div style="font-family:'Microsoft YaHei',Calibri,Arial,sans-serif;font-size:13px;color:#18181b;line-height:1.6;">
     <p>尊敬的客户，您好：</p>
     <p>针对贵司送检单号 <b>${escHtml(orderNo)}</b>（样品型号：${escHtml(proj)}）所提交的${escHtml(catCn)}，我司实验室已依据标准 <b>${escHtml(stdName)}</b> 完成条款合规核查。本次共检出 <b>${targets.length}</b> 项需补充或确认整改的条款，请对照下表进行修订并反馈新版文件以供复核：</p>
@@ -563,6 +573,7 @@ function buildBilingualEmail(rec, items, includePartial = true) {
         <th style="border:1px solid #18181b;padding:6px 8px;text-align:left;width:130px;">Status / 判定</th>
         <th style="border:1px solid #18181b;padding:6px 8px;text-align:left;">Gap / 缺失说明</th>
         <th style="border:1px solid #18181b;padding:6px 8px;text-align:left;">Standard Requirement (Verbatim) / 标准原文</th>
+        ${sugTh}
       </tr></thead>
       <tbody>${rowsHtml}</tbody>
     </table>` : '<p style="color:#15803d;font-weight:600;">无不符合或待整改条款 / No non-compliant items identified.</p>'}
@@ -724,15 +735,23 @@ const app = createApp({
     }
     async function safe(fn) { try { return await fn(); } catch (e) { toast(e.message, 'err'); } }
 
-    // ---------- API 配置 + DeepSeek 官方适配 ----------
+    // ---------- API 配置 + Magpie 网关 / DeepSeek 适配 ----------
+    function normalizeModelName(model) {
+      const m = String(model || '').trim().toLowerCase();
+      if (!m) return '';
+      return m.includes('/') ? m.split('/').pop().trim() : m;
+    }
     const configs = ref([]);
     const activeCfg = computed(() => configs.value.find(c => c.is_active));
     const isDeepSeekTextOnly = computed(() => {
       const c = activeCfg.value;
       if (!c) return false;
+      if (c.text_only) return true;
       const base = (c.base_url || '').toLowerCase();
-      const m = (c.model || '').toLowerCase();
-      return base.includes('api.deepseek.com') || m === 'deepseek-chat' || m === 'deepseek-reasoner' || m.startsWith('deepseek-chat-') || m.startsWith('deepseek-reasoner-');
+      if (base.includes('api.deepseek.com')) return true;
+      const m = normalizeModelName(c.model);
+      return m === 'deepseek-chat' || m === 'deepseek-reasoner' || m === 'deepseek-r1'
+        || m.startsWith('deepseek-chat-') || m.startsWith('deepseek-reasoner-') || m.startsWith('deepseek-r1-');
     });
     const loadConfigs = () => safe(async () => { configs.value = await api('/api/configs'); });
     const activate = id => safe(async () => {
@@ -774,15 +793,17 @@ const app = createApp({
     }
     const cfgForm = ref(null);
     function editCfg(c) {
-      cfgForm.value = c ? { id: c.id, name: c.name, base_url: c.base_url, api_key: '', masked: c.api_key_masked }
-        : { name: '', base_url: 'https://api.openai.com/v1', api_key: '' };
+      cfgForm.value = c
+        ? { id: c.id, name: c.name, base_url: c.base_url, api_key: '', masked: c.api_key_masked, text_only: !!c.text_only }
+        : { name: '', base_url: 'https://api.openai.com/v1', api_key: '', text_only: false };
     }
     function applyDeepSeekPreset() {
       if (!cfgForm.value) {
-        cfgForm.value = { name: 'DeepSeek 官方', base_url: 'https://api.deepseek.com', api_key: '' };
+        cfgForm.value = { name: 'DeepSeek 官方', base_url: 'https://api.deepseek.com', api_key: '', text_only: true };
       } else {
         cfgForm.value.name = 'DeepSeek 官方';
         cfgForm.value.base_url = 'https://api.deepseek.com';
+        cfgForm.value.text_only = true;
       }
       toast('已填入 DeepSeek 官方预设，请输入 API Key 后保存并拉取模型');
     }
@@ -790,7 +811,7 @@ const app = createApp({
       const f = cfgForm.value;
       if (!f.name.trim() || !f.base_url.trim()) return toast('配置名称和 Base URL 不能为空', 'err');
       await api(f.id ? `/api/configs/${f.id}` : '/api/configs',
-        { method: f.id ? 'PUT' : 'POST', body: { name: f.name, base_url: f.base_url, api_key: f.api_key } });
+        { method: f.id ? 'PUT' : 'POST', body: { name: f.name, base_url: f.base_url, api_key: f.api_key, text_only: !!f.text_only } });
       cfgForm.value = null;
       await loadConfigs();
       toast('API 配置已保存');
@@ -871,6 +892,33 @@ const app = createApp({
       const m = matchedOrder.value;
       if (m && m.project && !cw.value.project.trim()) cw.value.project = m.project;
     }
+    function formatPageRangesJS(pages) {
+      if (!pages || !pages.length) return '';
+      const s = Array.from(new Set(pages)).sort((a, b) => a - b);
+      const parts = [];
+      let start = s[0], prev = s[0];
+      for (let i = 1; i < s.length; i++) {
+        if (s[i] === prev + 1) { prev = s[i]; }
+        else { parts.push(start !== prev ? `${start}-${prev}` : `${start}`); start = prev = s[i]; }
+      }
+      parts.push(start !== prev ? `${start}-${prev}` : `${start}`);
+      return parts.join(', ');
+    }
+    function toggleFileLang(f, langCode) {
+      if (!Array.isArray(f.selectedLangs)) f.selectedLangs = [];
+      const idx = f.selectedLangs.indexOf(langCode);
+      if (idx === -1) f.selectedLangs.push(langCode);
+      else f.selectedLangs.splice(idx, 1);
+      if (!f.selectedLangs.length) {
+        f.range = '';
+        return;
+      }
+      const pages = [];
+      for (const l of (f.languages || [])) {
+        if (f.selectedLangs.includes(l.lang)) pages.push(...(l.pages || []));
+      }
+      f.range = formatPageRangesJS(pages);
+    }
     async function uploadTo(target, fileList) {
       if (!fileList || !fileList.length) return;
       const fd = new FormData();
@@ -878,7 +926,7 @@ const app = createApp({
       target.uploading = true;
       await safe(async () => {
         const res = await api('/api/upload', { method: 'POST', body: fd });
-        res.forEach(r => target.files.push({ ...r, range: '' }));
+        res.forEach(r => target.files.push({ ...r, range: '', selectedLangs: [] }));
       });
       target.uploading = false;
     }
@@ -1209,10 +1257,10 @@ const app = createApp({
       };
     }
 
-    // ---------- 模块 4：PDF 原页高清预览抽屉 ----------
+    // ---------- 模块 4：PDF 原页高清预览抽屉（支持红框证据高亮） ----------
     const pdfDrawer = reactive({
       open: false, historyId: null, files: [], activeFileId: '', fileName: '',
-      page: 1, totalPages: 1, zoom: 100, loading: false, error: '', imgUrl: '',
+      page: 1, totalPages: 1, zoom: 100, loading: false, error: '', imgUrl: '', highlightQuery: '',
     });
     function loadPdfPage() {
       if (!pdfDrawer.historyId || !pdfDrawer.page) return;
@@ -1220,9 +1268,10 @@ const app = createApp({
       pdfDrawer.error = '';
       const q = new URLSearchParams({ dpi: '160' });
       if (pdfDrawer.activeFileId) q.set('file_id', pdfDrawer.activeFileId);
+      if (pdfDrawer.highlightQuery) q.set('highlight_query', pdfDrawer.highlightQuery);
       pdfDrawer.imgUrl = `/api/history/${pdfDrawer.historyId}/page/${pdfDrawer.page}?${q.toString()}`;
     }
-    function openPdfPreview({ rec, page }) {
+    function openPdfPreview({ rec, page, query = '' }) {
       const pdfs = (rec?.file_refs || []).filter(r => r.type === 'pdf');
       if (!pdfs.length) {
         return toast('该记录未关联可预览的 PDF 原文件（可能为旧版记录或非 PDF 文件）', 'err');
@@ -1234,6 +1283,7 @@ const app = createApp({
       pdfDrawer.fileName = target.name;
       pdfDrawer.totalPages = target.pages || 1;
       pdfDrawer.page = Math.max(1, Math.min(Number(page) || 1, pdfDrawer.totalPages));
+      pdfDrawer.highlightQuery = String(query || '').trim();
       pdfDrawer.zoom = 100;
       pdfDrawer.open = true;
       loadPdfPage();
@@ -1499,7 +1549,7 @@ const app = createApp({
       configs, activeCfg, isDeepSeekTextOnly, activate, modelOpen, modelQuery, filteredModels, selectModel, openModel, refreshing, refreshModels,
       testResults, testCfg, cfgForm, editCfg, applyDeepSeekPreset, saveCfg, delCfg,
       standards, stdTab, stdQuery, stdList, stdForm, editStd, saveStd, copyStd, delStd,
-      wb, cw, stdOptions, addStandardRow, removeStandardRow, matchedOrder, onOrderInput, onDrop, onPick, rangeInfo, imageCount, hasImageOnlyFiles,
+      wb, cw, stdOptions, addStandardRow, removeStandardRow, matchedOrder, onOrderInput, onDrop, onPick, rangeInfo, toggleFileLang, imageCount, hasImageOnlyFiles,
       fileIcon, fileDesc, fmtSize, runCheck, abortJob, retryFailedBatches, fmtTime,
       orders, orderQuery, orderDetail, orderTab, activeRoundId, orderRounds, activeRound, baseRound, basePendingIssues, orderEdit, rc,
       comboSel, comboPreviewOpen, comboStdBox, orderCombinedInfo, orderCombinedStd, orderCombinedExportUrl, copyOrderCombinedHtml,

@@ -525,21 +525,38 @@
             </label>
 
             <transition-group v-if="cw.files.length" name="row" tag="div" class="mt-4 border border-zinc-200 rounded-md divide-y divide-zinc-100">
-              <div v-for="(f, i) in cw.files" :key="f.id" class="flex items-center gap-3 px-3 py-2.5 text-[13px]">
-                <ui-icon :name="fileIcon(f.type)" cls="w-4 h-4 text-zinc-400"></ui-icon>
-                <div class="min-w-0 flex-1">
-                  <div class="truncate font-medium text-zinc-800" :title="f.name">{{ f.name }}</div>
-                  <div class="text-xs text-zinc-400 num">{{ fileDesc(f) }} · {{ fmtSize(f.size) }}</div>
+              <div v-for="(f, i) in cw.files" :key="f.id" class="px-3 py-2.5 text-[13px] space-y-2">
+                <div class="flex items-center gap-3">
+                  <ui-icon :name="fileIcon(f.type)" cls="w-4 h-4 text-zinc-400"></ui-icon>
+                  <div class="min-w-0 flex-1">
+                    <div class="truncate font-medium text-zinc-800" :title="f.name">{{ f.name }}</div>
+                    <div class="text-xs text-zinc-400 num">{{ fileDesc(f) }} · {{ fmtSize(f.size) }}</div>
+                  </div>
+                  <template v-if="f.type === 'pdf'">
+                    <input class="inp !w-52 !py-1 text-xs font-mono" v-model="f.range" placeholder="页码范围，如 1-25（留空=全部）">
+                    <span class="w-24 text-xs num text-right" :class="rangeInfo(f).error ? 'text-red-600' : 'text-zinc-500'">
+                      {{ rangeInfo(f).error || ('核查 ' + rangeInfo(f).count + ' 页') }}
+                    </span>
+                  </template>
+                  <button class="text-zinc-400 hover:text-red-600 p-1 rounded hover:bg-red-50 transition-colors" title="移除" @click="cw.files.splice(i, 1)">
+                    <ui-icon name="x" cls="w-3.5 h-3.5"></ui-icon>
+                  </button>
                 </div>
-                <template v-if="f.type === 'pdf'">
-                  <input class="inp !w-52 !py-1 text-xs font-mono" v-model="f.range" placeholder="页码范围，如 1-25（留空=全部）">
-                  <span class="w-24 text-xs num text-right" :class="rangeInfo(f).error ? 'text-red-600' : 'text-zinc-500'">
-                    {{ rangeInfo(f).error || ('核查 ' + rangeInfo(f).count + ' 页') }}
-                  </span>
-                </template>
-                <button class="text-zinc-400 hover:text-red-600 p-1 rounded hover:bg-red-50 transition-colors" title="移除" @click="cw.files.splice(i, 1)">
-                  <ui-icon name="x" cls="w-3.5 h-3.5"></ui-icon>
-                </button>
+                <div v-if="f.type === 'pdf' && f.languages && f.languages.length" class="flex flex-wrap items-center gap-1.5 pl-7">
+                  <span class="text-[11px] text-zinc-400">识别语种：</span>
+                  <button v-for="lg in f.languages" :key="lg.lang" type="button"
+                          @click="toggleFileLang(f, lg.lang)"
+                          class="px-2 py-0.5 rounded border text-[11px] font-mono transition-colors num"
+                          :class="(f.selectedLangs || []).includes(lg.lang) ? 'bg-zinc-900 text-white border-zinc-900' : 'bg-zinc-50 text-zinc-600 border-zinc-200 hover:border-zinc-400'"
+                          :title="'点击勾选/取消 ' + lg.lang + ' 页码（支持多选）'">
+                    {{ lg.lang }} ({{ lg.range }})
+                  </button>
+                  <button v-if="f.selectedLangs && f.selectedLangs.length" type="button"
+                          class="text-[11px] text-zinc-400 hover:text-zinc-700 underline underline-offset-2 ml-1"
+                          @click="f.selectedLangs = []; f.range = ''">
+                    清空筛选
+                  </button>
+                </div>
               </div>
             </transition-group>
           </section>
@@ -1056,6 +1073,7 @@
             <div class="flex items-center gap-2">
               <span class="text-sm font-semibold text-zinc-900">{{ c.name }}</span>
               <span v-if="c.is_active" class="badge bg-zinc-900 text-white border-zinc-900">当前激活</span>
+              <span v-if="c.text_only" class="badge bg-amber-50 text-amber-800 border-amber-200 dark-badge-partial">纯文本</span>
             </div>
             <div class="text-xs text-zinc-600 mt-1 font-mono truncate">{{ c.base_url }}</div>
             <div class="text-xs text-zinc-400 mt-1 num">
@@ -1196,6 +1214,14 @@
         <div><label class="text-xs font-medium text-zinc-700">Base URL *</label><input class="inp mt-1 font-mono" v-model="cfgForm.base_url" placeholder="https://api.deepseek.com 或 https://api.openai.com/v1"></div>
         <div><label class="text-xs font-medium text-zinc-700">API Key</label>
           <input class="inp mt-1 font-mono" type="password" v-model="cfgForm.api_key" :placeholder="cfgForm.id ? ('留空保持原 Key 不变（当前：' + (cfgForm.masked || '未填写') + '）') : '本地模型可留空'"></div>
+        <label class="flex items-center justify-between gap-3 py-2 px-3 rounded-md border border-zinc-200 hover:bg-zinc-50/70 cursor-pointer select-none">
+          <div class="min-w-0">
+            <div class="text-xs font-medium text-zinc-800">纯文本模型（无视觉）</div>
+            <div class="text-[11px] text-zinc-400 mt-0.5">开启后自动防呆切换为纯文本模式，避免经由 Magpie 等网关误发图片触发 400</div>
+          </div>
+          <input type="checkbox" v-model="cfgForm.text_only" class="sr-only">
+          <span class="switch"></span>
+        </label>
       </div>
       <div class="px-5 py-3 border-t border-zinc-200 bg-zinc-50 flex justify-end gap-2">
         <button class="btn btn-ghost text-xs" @click="cfgForm = null">取消</button>
@@ -1319,6 +1345,11 @@
             <ui-icon name="zoom-in" cls="w-3.5 h-3.5"></ui-icon>
           </button>
         </div>
+      </div>
+
+      <div v-if="pdfDrawer.highlightQuery" class="px-4 py-1.5 border-b border-red-200/80 bg-red-50/60 text-[11px] text-red-700 flex items-center justify-between gap-2 shrink-0">
+        <span class="truncate">红框定位：<b class="font-mono">{{ pdfDrawer.highlightQuery }}</b></span>
+        <button class="text-red-500 hover:text-red-800 underline shrink-0" @click="pdfDrawer.highlightQuery = ''; loadPdfPage()">清除高亮</button>
       </div>
 
       <div class="flex-1 overflow-auto p-4 bg-zinc-100/70 flex flex-col items-center">
@@ -1575,7 +1606,7 @@
                 <td class="py-2.5 px-2.5 wrap text-xs leading-relaxed">
                   <div class="font-medium text-zinc-800">{{ r.new_location }}</div>
                   <div v-if="pageNums(r.new_location).length" class="mt-1 flex flex-wrap gap-1">
-                    <button v-for="p in pageNums(r.new_location)" :key="p" type="button" class="page-chip" @click="$emit('openPdf', { rec, page: p })" title="点击预览原页">P.{{ p }}</button>
+                    <button v-for="p in pageNums(r.new_location)" :key="p" type="button" class="page-chip" @click="$emit('openPdf', { rec, page: p, query: r.new_quote || '' })" title="点击预览原页并红框定位证据">P.{{ p }}</button>
                   </div>
                   <div v-if="r.new_quote" class="text-zinc-500 font-mono mt-0.5">{{ r.new_quote }}</div>
                 </td>
@@ -1637,7 +1668,7 @@
               <td class="py-2.5 px-2 wrap text-xs text-zinc-600 leading-relaxed">
                 <div>{{ x.location }}</div>
                 <div v-if="pageNums(x.location).length" class="mt-1 flex flex-wrap gap-1">
-                  <button v-for="p in pageNums(x.location)" :key="p" type="button" class="page-chip" @click="$emit('openPdf', { rec, page: p })" title="点击预览原页">P.{{ p }}</button>
+                  <button v-for="p in pageNums(x.location)" :key="p" type="button" class="page-chip" @click="$emit('openPdf', { rec, page: p, query: x.manual_quote || '' })" title="点击预览原页并红框定位证据">P.{{ p }}</button>
                 </div>
               </td>
               <td class="py-2.5 px-2 wrap text-xs text-zinc-500 font-mono leading-relaxed">{{ x.manual_quote }}</td>
@@ -1730,7 +1761,7 @@
                   <td class="py-2.5 px-2.5 wrap text-xs text-zinc-600">
                     <div>{{ x.location }}</div>
                     <div v-if="pageNums(x.location).length" class="mt-1 flex flex-wrap gap-1">
-                      <button v-for="p in pageNums(x.location)" :key="p" type="button" class="page-chip" @click="$emit('openPdf', { rec, page: p })" title="点击预览原页">P.{{ p }}</button>
+                      <button v-for="p in pageNums(x.location)" :key="p" type="button" class="page-chip" @click="$emit('openPdf', { rec, page: p, query: x.original || '' })" title="点击预览原页并红框定位">P.{{ p }}</button>
                     </div>
                   </td>
                   <td class="py-2.5 px-2.5"><span class="badge bg-zinc-100 text-zinc-700 border-zinc-200 dark-badge-na">{{ x.type || '语言问题' }}</span></td>
@@ -1769,6 +1800,6 @@
   </section>
 </script>
 
-<script src="/static/app.js?v=10"></script>
+<script src="/static/app.js?v=11"></script>
 </body>
 </html>

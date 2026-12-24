@@ -16,7 +16,8 @@ _JSON_SPEC = r"""
       "location": "精确位置，如 第 12 页 / 第 3.2 节 / warning_01.jpg；FAIL 时填 未找到",
       "manual_quote": "文件原文核心句摘录（保留原语言，不翻译）；FAIL 时为空字符串",
       "gap_analysis": "差异/缺失点中文说明；PASS 时写 满足要求",
-      "standard_text": "一字不改的标准原文"
+      "standard_text": "一字不改的标准原文",
+      "suggested_copy": "仅 FAIL 或 PARTIAL 时填写：可直接复制进客户英文说明书或警告标签的规范英文参考措辞（含标准要求的信号词如 WARNING:/CAUTION: 及占位符如 [XX kg]、[Manufacturer Address]，严禁编造具体厂商参数）；PASS 或 NA 时必须为空字符串"
     }
   ]
 }
@@ -37,8 +38,9 @@ _RULES = r"""
 
 ## 三、证据要求
 - PASS 与 PARTIAL：location 必须给出精确位置。PDF 物理页码以用户消息中的"【图片 n】来源：xxx 第 X 页"或"=== 第 X 页 ==="标注为准（不是文件印刷页码）；图片以文件名为准；也可补充章节号。manual_quote 摘录文件原文核心句。
-- FAIL 与 PARTIAL：standard_text 必须一字不改地摘录对应标准原文（保留原语言与标点），gap_analysis 用中文具体说明缺少什么。
-- PASS 与 NA 也请填写 standard_text，便于对照。
+- FAIL 与 PARTIAL：standard_text 必须一字不改地摘录对应标准原文（保留原语言与标点），gap_analysis 用中文具体说明缺少什么，并在 suggested_copy 中给出可直接抄用的规范英文参考措辞（含信号词与占位符，不编造具体厂商参数）。
+- PASS 与 NA 也请填写 standard_text，便于对照；suggested_copy 留空字符串 ""。
+- 排版与字高核查：若用户消息附带 `[TYPOGRAPHY(矢量估算): ...]`（如最大/常见字号 `pt` 与估算 `mm`、加粗情况、警示词所在首页/顶部位置），请结合 `16 CFR 1512`、`ANSI Z535`、`EN ISO 20957` 等标准对字高/加粗/首页位置的要求引用判断，并在 `gap_analysis` 中明确标注“字高基于矢量 PDF 估算”；若出现 `[SCAN_PAGE: 无矢量字号信息...]`，严禁猜测字号，必须在 `gap_analysis` 中注明“扫描页需人工核对/卡尺复核”。
 - 不得编造页码或原文摘录；确实找不到就判 FAIL 或 NA。
 """
 

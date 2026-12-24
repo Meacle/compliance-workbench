@@ -10,7 +10,7 @@ import httpx
 
 LLM_TIMEOUT = 600  # 秒：多页视觉核查可能很慢
 BATCH_STALL_TIMEOUT = 45.0  # 秒：单批连续无新数据超时阈值
-FIELDS = ("clause", "requirement_cn", "location", "manual_quote", "gap_analysis", "standard_text")
+FIELDS = ("clause", "requirement_cn", "location", "manual_quote", "gap_analysis", "standard_text", "suggested_copy")
 LANG_FIELDS = ("location", "type", "original", "suggestion", "reason")
 RECTIFY_FIELDS = ("clause", "prev_status", "prev_gap", "new_location", "new_quote", "diff_analysis")
 
@@ -23,20 +23,54 @@ class BatchStallTimeoutError(Exception):
     """单批超过指定秒数无新数据返回。"""
 
 
-def is_deepseek_official(cfg: dict | None, model: str = "") -> bool:
-    """判断当前配置/模型是否为 DeepSeek 官方纯文本接口或官方纯文本模型。"""
-    base = ((cfg or {}).get("base_url") or "").strip().lower()
-    m = (model or (cfg or {}).get("model") or "").strip().lower()
+def normalize_model_name(model: str) -> str:
+    """标准化网关模型名，剥离 provider/ 或 group/provider/ 等前缀。
+
+    示例：
+      - "deepseek/deepseek-chat" -> "deepseek-chat"
+      - "openai/gpt-4o" -> "gpt-4o"
+      - "group/ds/deepseek-reasoner" -> "deepseek-reasoner"
+    """
+    m = (model or "").strip().lower()
+    if not m:
+        return ""
+    if "/" in m:
+        m = m.rsplit("/", 1)[-1].strip()
+    return m
+
+
+def is_text_only_model(base_url: str = "", model: str = "", config_flags: dict | None = None) -> bool:
+    """判断当前配置/模型是否为纯文本（无视觉）模型。
+
+    命中任一条件即返回 True：
+      1. config_flags 中显式勾选 text_only=True；
+      2. Base URL 命中官方 DeepSeek (api.deepseek.com)；
+      3. 剥离前缀后的模型名命中 deepseek-chat / deepseek-reasoner / deepseek-r1（含版本后缀）。
+    """
+    if isinstance(config_flags, dict) and config_flags.get("text_only"):
+        return True
+    base = (base_url or (config_flags or {}).get("base_url") or "").strip().lower()
     if "api.deepseek.com" in base:
         return True
-    if m in ("deepseek-chat", "deepseek-reasoner") or m.startswith("deepseek-chat-") or m.startswith("deepseek-reasoner-"):
+    raw_m = (model or (config_flags or {}).get("model") or "").strip().lower()
+    m = normalize_model_name(raw_m)
+    if not m:
+        return False
+    if m in ("deepseek-chat", "deepseek-reasoner", "deepseek-r1"):
+        return True
+    if m.startswith(("deepseek-chat-", "deepseek-reasoner-", "deepseek-r1-")):
         return True
     return False
 
 
+def is_deepseek_official(cfg: dict | None, model: str = "") -> bool:
+    """向后兼容别名：判定是否为官方 DeepSeek 或剥离前缀后的纯文本 DeepSeek / text_only 配置。"""
+    return is_text_only_model((cfg or {}).get("base_url", ""), model or (cfg or {}).get("model", ""), cfg)
+
+
 def is_reasoner_model(model: str) -> bool:
-    """判断是否为推理模型（如 deepseek-reasoner / r1 / o1 / o3），需过滤 temperature 与 response_format。"""
-    m = (model or "").strip().lower()
+    """判断是否为推理模型（如 deepseek-reasoner / deepseek/deepseek-reasoner / r1 / o1 / o3）。"""
+    m = normalize_model_name(model)
     if not m:
         return False
     return (
@@ -330,6 +364,11 @@ def merge_batch_results(results: list[dict], spellcheck: bool = False, is_rechec
                         prev["location"] = "；".join(filter(None, [prev.get("location"), it["location"]]))
                     if it.get("manual_quote") and len(it["manual_quote"]) > len(prev.get("manual_quote") or ""):
                         prev["manual_quote"] = it["manual_quote"]
+                    if it.get("suggested_copy") and len(it["suggested_copy"]) > len(prev.get("suggested_copy") or ""):
+                        prev["suggested_copy"] = it["suggested_copy"]
+                elif r_new == r_prev and it.get("status") == "FAIL":
+                    if it.get("suggested_copy") and len(it["suggested_copy"]) > len(prev.get("suggested_copy") or ""):
+                        prev["suggested_copy"] = it["suggested_copy"]
 
         for li in (res.get("language_issues") or []):
             lk = (_s(li.get("location")), _s(li.get("original")))

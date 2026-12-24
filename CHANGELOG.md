@@ -4,6 +4,24 @@
 
 ---
 
+## [v2.1.0] - 2026-12-24
+
+### 新增
+- **Magpie 网关与 `provider/model` 深度兼容**：
+  - 新增 `normalize_model_name()` 与 `is_text_only_model()`，自动剥离 `deepseek/deepseek-chat`、`openai/gpt-4o`、`group/...` 等网关前缀；`is_reasoner_model()` 同步使用标准化模型名匹配。
+  - `api_configs` 幂等新增 `text_only`（纯文本/无视觉）开关，杜绝经由 Magpie 等网关调用纯文本模型时误发图片触发 HTTP 400。
+- **多语种 PDF 自动分页识别与物理隔离核查**：
+  - 新增零外部依赖的 `detect_pdf_page_languages()` 与 `GET /api/files/{fid}/languages` 接口，自动识别 `ZH/JA/KO/RU/EN/DE/FR/ES/IT/NL/PL/PT` 与 `IMG/UNKNOWN` 页面并聚合连续区间。
+  - 上传 PDF 后展示可点击多选的语种胶囊（如 `[EN (1-14)] [DE (15-28)]`），一键回填并联动页码过滤框隔离非目标语言页面。
+- **PyMuPDF 矢量排版元数据提取 & 原页证据红框高亮预览**：
+  - 自动提取矢量 PDF 的常见/最大字号（`pt` 及估算物理字高 `mm`）、加粗与警示信号词（`WARNING/DANGER/CAUTION/NOTICE/警告`）位置摘要；纯扫描页显式标注 `[SCAN_PAGE: 无矢量字号信息，物理字高需人工卡尺复核]`。
+  - 增强 `render_pdf_page()` 支持 `highlight_query` 参数（整句未命中自动降级 4~8 词核心子串匹配），在渲染 PNG 上直接绘制半透明红框定位；点击核查表页码自动联动高亮对应证据句。
+- **自动生成“可直接抄作业”的合规英文参考范文**：
+  - 核查输出 JSON Schema 新增可选字段 `suggested_copy`（仅 `FAIL`/`PARTIAL` 生成，含信号词与占位符，兼容旧记录无此字段）。
+  - 结果页整改清单、中英双语整改通知邮件及 Word 报告表一/附录均新增 **“推荐合规英文参考措辞 (Suggested Compliant Wording)”** 展示与一键复制。
+
+---
+
 ## [v2.0.0] - 2026-12-16
 
 ### 新增
