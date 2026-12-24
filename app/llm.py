@@ -120,7 +120,7 @@ def friendly_error(e: Exception) -> str:
     msg = str(e)[:600]
     if isinstance(e, BatchStallTimeoutError):
         return str(e)
-    if isinstance(e, (openai.APITimeoutError, httpx.ReadTimeout, httpx.TimeoutException)):
+    if isinstance(e, _timeout_error_types()):
         return "请求超时：模型长时间未返回新数据。建议重试失败批次或缩小页码范围。"
     if isinstance(e, openai.APIConnectionError):
         return "无法连接到 API 服务：请检查 Base URL 是否正确、网络/代理是否正常，本地模型服务是否已启动。"
@@ -175,9 +175,36 @@ def chat(cfg, model, system, user_content) -> str:
     return content
 
 
+def _http_timeout(stall_timeout: float):
+    """构造与当前 openai SDK 内部 HTTP 客户端匹配的 Timeout 对象。
+
+    openai >= 2.x/3.x 起内部改用 httpx2，直接传 httpx.Timeout 会被拒绝（TypeError）。
+    这里按 openai 实际加载的客户端模块自适应，旧版 openai 回退到数字超时。
+    """
+    try:
+        import openai._base_client as _bc
+        mod = getattr(_bc, "httpx2", None) or getattr(_bc, "httpx", None)
+        if mod is not None:
+            return mod.Timeout(connect=20.0, read=float(stall_timeout), write=30.0, pool=10.0)
+    except Exception:
+        pass
+    return float(stall_timeout)
+
+
+def _timeout_error_types() -> tuple:
+    types = [openai.APITimeoutError, httpx.ReadTimeout, httpx.TimeoutException]
+    try:
+        import httpx2
+        types += [httpx2.ReadTimeout, httpx2.TimeoutException]
+    except Exception:
+        pass
+    return tuple(types)
+
+
 def chat_stream(cfg, model, messages, stall_timeout: float = BATCH_STALL_TIMEOUT, cancel_event=None):
     """流式调用 LLM，支持 45 秒无新数据超时判定、reasoning_content 解析与实时中止。"""
-    timeout = httpx.Timeout(connect=20.0, read=float(stall_timeout), write=30.0, pool=10.0)
+    timeout = _http_timeout(stall_timeout)
+    timeout_errors = _timeout_error_types()
     client = OpenAI(
         base_url=cfg["base_url"].strip().rstrip("/"),
         api_key=cfg.get("api_key") or "sk-no-key",
@@ -193,7 +220,7 @@ def chat_stream(cfg, model, messages, stall_timeout: float = BATCH_STALL_TIMEOUT
         kw.pop("temperature", None)
         kw.pop("response_format", None)
         stream = client.chat.completions.create(**kw)
-    except (openai.APITimeoutError, httpx.ReadTimeout, httpx.TimeoutException) as e:
+    except timeout_errors as e:
         raise BatchStallTimeoutError(f"单批连续 {int(stall_timeout)} 秒无响应，已自动判定超时") from e
 
     last_data_at = time.monotonic()
@@ -214,7 +241,7 @@ def chat_stream(cfg, model, messages, stall_timeout: float = BATCH_STALL_TIMEOUT
             if content:
                 last_data_at = now_t
                 yield {"type": "content", "delta": content}
-    except (openai.APITimeoutError, httpx.ReadTimeout, httpx.TimeoutException) as e:
+    except timeout_errors as e:
         raise BatchStallTimeoutError(f"单批连续 {int(stall_timeout)} 秒无新数据返回，已判定超时") from e
     finally:
         try:
