@@ -104,6 +104,11 @@ class CheckJob:
     cancel_event: threading.Event = field(default_factory=threading.Event)
     history_id: int | None = None
     started_at: float = field(default_factory=time.time)
+    red_flag_check: bool = False
+    product_context: str = ""
+    locked_items: list[dict] = field(default_factory=list)
+    incremental_meta: dict | None = None
+    recheck_target_clauses: list[str] = field(default_factory=list)
 
     def public_batches(self) -> list[dict]:
         return [
@@ -141,9 +146,21 @@ def _compose_batch_user_content(job: CheckJob, batch: dict, parts: list, n_img: 
             f"\n（分批核查说明：当前为第 {batch['index'] + 1}/{total_b} 批，范围：{batch['label']}。"
             f"请对本批页面中能核查到的条款如实给出 PASS/PARTIAL 及精确物理页码；本批未出现的条款可判 FAIL 或 NA，系统将在全部批次完成后自动合并汇总。）"
         )
+    ctx_block = f"\n\n## 产品配置与适用性上下文（工程师确认）\n{job.product_context.strip()}" if (job.product_context or "").strip() else ""
+    inc_block = ""
+    if isinstance(job.incremental_meta, dict) and job.incremental_meta.get("enabled"):
+        chg = job.incremental_meta.get("changed_pages") or []
+        chg_str = "、".join(f"P.{p}" for p in chg) if chg else "无"
+        tgt_str = "、".join(job.recheck_target_clauses) if job.recheck_target_clauses else "请重点复查待整改条款"
+        inc_block = (
+            f"\n\n## ⚡ 增量复核说明（已锁定 {job.incremental_meta.get('locked_count', 0)} 项未改动已 PASS 条款）\n"
+            f"- 改动/新增页码：{chg_str}\n"
+            f"- 本次待重审条款清单：{tgt_str}\n"
+            f"（已锁定的未改动 PASS 条款由代码层直接沿用，不必重复判定；请集中精力复核上述待重审条款及改动页波及条款。）"
+        )
     header = (
         f"# 依据标准：{job.std_name}{job.multi_hint}{batch_note}\n\n"
-        f"## 标准条款原文（唯一核查依据）\n{job.std_content}{job.prev_block}\n\n"
+        f"## 标准条款原文（唯一核查依据）\n{job.std_content}{ctx_block}{job.prev_block}{inc_block}\n\n"
         f"# {'客户整改后的新版' if job.parent_id else '待核查'}文件（{CATS[job.category]}，单号：{job.order_no}，第 {job.round_no} 轮）\n"
         f"本批范围：{batch['label']}。" + (f"共发送图片 {n_img} 张。" if job.vision else "")
     )
@@ -152,20 +169,80 @@ def _compose_batch_user_content(job: CheckJob, batch: dict, parts: list, n_img: 
         extra.append("重点逐条对比上一轮待整改项是否已修改到位并输出 recheck 字段")
     if job.spellcheck:
         extra.append("同时检查文档拼写与语法并输出 language_issues 字段")
+    if job.red_flag_check:
+        extra.append("同时执行红旗风险扫雷并输出 red_flags 字段")
     tail = "\n\n请严格依据上述标准原文逐条核查" + ("，" + "，".join(extra) if extra else "") + "，并只输出系统提示要求的 JSON。"
     if job.vision:
         return [{"type": "text", "text": header}] + parts + [{"type": "text", "text": tail}]
     return "\n\n".join([header] + [p["text"] for p in parts] + [tail])
 
 
+def _merge_locked_items(merged: dict | None, job: CheckJob) -> dict | None:
+    locked = job.locked_items or []
+    if not locked and not job.incremental_meta:
+        return merged
+    if merged is None:
+        if not locked:
+            return None
+        merged = {
+            "summary": {
+                "overall_comment": "增量复核完成：上一轮全部已通过条款所涉原页均未变动，已全部自动锁定沿用（未调用大模型重审）。",
+                "total": 0, "pass": 0, "partial": 0, "fail": 0, "na": 0,
+            },
+            "items": [],
+            "recheck": {
+                "overall_diff": "本次改动未波及任何待整改或已通过条款，已直接沿用上一轮 PASS 结果。",
+                "rectifications": [],
+                "other_changes": [],
+            },
+        }
+        if job.red_flag_check:
+            merged["red_flags"] = []
+
+    if locked:
+        locked_map = {llm._clause_key(it.get("clause", "")): dict(it) for it in locked}
+        new_items = []
+        seen_locked: set[str] = set()
+        for it in (merged.get("items") or []):
+            k = llm._clause_key(it.get("clause", ""))
+            if k in locked_map:
+                if k not in seen_locked:
+                    new_items.append(locked_map[k])
+                    seen_locked.add(k)
+            else:
+                new_items.append(it)
+        for it in locked:
+            k = llm._clause_key(it.get("clause", ""))
+            if k not in seen_locked:
+                new_items.append(dict(it))
+                seen_locked.add(k)
+        merged["items"] = new_items
+        counts = {
+            "pass": sum(1 for x in new_items if (x.get("manual_status") or x.get("status")) == "PASS"),
+            "partial": sum(1 for x in new_items if (x.get("manual_status") or x.get("status")) == "PARTIAL"),
+            "fail": sum(1 for x in new_items if (x.get("manual_status") or x.get("status")) == "FAIL"),
+            "na": sum(1 for x in new_items if (x.get("manual_status") or x.get("status")) == "NA"),
+        }
+        merged["summary"] = {**merged.get("summary", {}), "total": len(new_items), **counts}
+
+    if job.incremental_meta is not None:
+        merged["incremental"] = job.incremental_meta
+    return merged
+
+
 def _persist_job_result(job: CheckJob, hist_out_fn):
     done_batches = [b for b in job.batches if b["status"] == "done"]
-    if not done_batches:
+    all_locked_zero_llm = (not done_batches) and bool(job.locked_items) and (not job.batches)
+    if not done_batches and not all_locked_zero_llm:
         return None
     structured_list = [b["result"] for b in done_batches if b["result"]]
     merged = llm.merge_batch_results(
-        structured_list, spellcheck=job.spellcheck, is_recheck=job.parent_id is not None
-    )
+        structured_list,
+        spellcheck=job.spellcheck,
+        is_recheck=job.parent_id is not None,
+        red_flag_check=job.red_flag_check,
+    ) if done_batches else None
+    merged = _merge_locked_items(merged, job)
     raw_all = "\n\n".join(
         f"--- 批次 {b['index'] + 1}: {b['label']} ---\n{b['raw']}" if len(job.batches) > 1 else b["raw"]
         for b in done_batches
@@ -223,7 +300,20 @@ def run_job_stream(job: CheckJob, hist_out_fn, only_failed: bool = False, stall_
         "total_batches": total_b,
         "retry_mode": only_failed,
         "batches": job.public_batches(),
+        "incremental": job.incremental_meta,
     })
+
+    if not target_batches and job.locked_items and not only_failed:
+        record = _persist_job_result(job, hist_out_fn)
+        yield sse_format("complete", {
+            "job_id": job.job_id,
+            "completed_batches": 0,
+            "total_batches": 0,
+            "failed_batches": [],
+            "batches": [],
+            "record": record,
+        })
+        return
 
     for batch in target_batches:
         if job.cancel_event.is_set():

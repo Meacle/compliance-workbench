@@ -38,6 +38,12 @@ const ICONS = {
   'download-cloud': '<path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"/><path d="M12 12v9"/><path d="m8 17 4 4 4-4"/>',
   'trash': '<polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
   'cpu': '<rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/>',
+  'link': '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+  'lock': '<rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+  'unlock': '<rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/>',
+  'flag': '<path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" y1="22" x2="4" y2="15"/>',
+  'crosshair': '<circle cx="12" cy="12" r="10"/><line x1="22" y1="12" x2="18" y2="12"/><line x1="6" y1="12" x2="2" y2="12"/><line x1="12" y1="6" x2="12" y2="2"/><line x1="12" y1="22" x2="12" y2="18"/>',
+  'shield-alert': '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>',
 };
 
 const UiIcon = {
@@ -586,19 +592,21 @@ function buildBilingualEmail(rec, items, includePartial = true) {
 const ResultView = {
   template: '#tpl-result',
   props: ['rec', 'inOrder'],
-  emits: ['notify', 'updated', 'openOrder', 'openPdf', 'openChat', 'openEmail'],
+  emits: ['notify', 'updated', 'openOrder', 'openPdf', 'openChat', 'openEmail', 'unlockClause'],
   setup(props, { emit }) {
     const filter = ref('ALL');
     const manualStatuses = ref([]);
     const reviewed = ref(false);
     const dirty = ref(false);
     const saving = ref(false);
+    const redFlagOpen = ref(true);
     function syncFromRec() {
       const arr = props.rec?.result?.items || [];
       manualStatuses.value = arr.map(x => x.manual_status || x.status);
       reviewed.value = !!props.rec?.result?.reviewed;
       dirty.value = false;
       filter.value = 'ALL';
+      redFlagOpen.value = true;
     }
     watch(() => props.rec?.id, syncFromRec, { immediate: true });
     function onManualChange(idx, val) {
@@ -618,6 +626,8 @@ const ResultView = {
     });
     const issues = computed(() => items.value.filter(x => x._st === 'FAIL' || x._st === 'PARTIAL'));
     const langIssues = computed(() => props.rec?.result?.language_issues ?? null);
+    const redFlags = computed(() => props.rec?.result?.red_flags || []);
+    const incremental = computed(() => props.rec?.result?.incremental || null);
     const recheck = computed(() => props.rec?.result?.recheck || null);
     const hasPdf = computed(() => (props.rec?.file_refs || []).some(r => r.type === 'pdf'));
     const rectCounts = computed(() => {
@@ -654,6 +664,15 @@ const ResultView = {
       if (copied) emit('notify', '已复制带高亮与差异说明的标准原文，可直接粘贴到邮件');
       else emit('notify', '复制失败，请手动选中下方文本按 Ctrl+C 复制', 'err');
     }
+    async function copySuggested(text) {
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        emit('notify', '已复制推荐合规英文参考措辞');
+      } catch (e) {
+        emit('notify', '复制失败，请手动选中复制', 'err');
+      }
+    }
     const s = computed(() => {
       const arr = items.value;
       const cnt = k => arr.filter(x => x._st === k).length;
@@ -677,7 +696,7 @@ const ResultView = {
     ];
     function pageNums(text) { return extractPageNumbers(text); }
     return {
-      filter, items, shown, issues, langIssues, recheck, hasPdf, rectCounts, stdBox, stdHtml, copyStdHtml, s, md, cards, filters,
+      filter, items, shown, issues, langIssues, redFlags, redFlagOpen, incremental, recheck, hasPdf, rectCounts, stdBox, stdHtml, copyStdHtml, copySuggested, s, md, cards, filters,
       STATUS, MANUAL_OPTS, RECTIFY_STATUS, manualStatuses, onManualChange, reviewed, dirty, saving, reportReady, changedCount, confirmReview, pageNums,
     };
   },
@@ -689,6 +708,7 @@ const app = createApp({
     const NAV = [
       { k: 'manual', icon: 'file-text', label: '说明书检查', group: 'work' },
       { k: 'label', icon: 'tag', label: '标签检查', group: 'work' },
+      { k: 'consistency', icon: 'link', label: '跨载体稽核', group: 'work' },
       { k: 'orders', icon: 'clipboard', label: '单号管理', group: 'work' },
       { k: 'standards', icon: 'book', label: '标准库', group: 'sys' },
       { k: 'prompts', icon: 'sliders', label: '提示词', group: 'sys' },
@@ -858,12 +878,31 @@ const app = createApp({
     // ---------- 工作台（说明书 / 标签 各自独立 + SSE 进度与断点重试） ----------
     const mk = () => ({
       files: [], order_no: '', project: '', standard_ids: [], mode: 'vision', spellcheck: false,
+      red_flag_check: true, product_context: '', profileLoading: false, profileResult: null,
       loading: false, uploading: false, error: '', result: null, elapsed: 0, dragging: false,
       jobId: '', progressPct: 0, progressStage: '', batches: [], streamChars: 0,
       reasoningChars: 0, reasoningTail: '', failedBatches: [], aborting: false,
     });
     const wb = reactive({ manual: mk(), label: mk() });
     const cw = computed(() => wb[view.value]);
+    async function detectProductProfile(target) {
+      if (!activeCfg.value || !activeCfg.value.model) return toast('请先在【API 设置】中配置接口并选择模型', 'err');
+      if (!target.files.length) return toast('请先上传说明书文件', 'err');
+      const useMode = isDeepSeekTextOnly.value ? 'text' : (target.mode === 'vision' && hasImageOnlyFiles(target) ? 'vision' : 'text');
+      target.profileLoading = true;
+      try {
+        const d = await api('/api/profile', {
+          method: 'POST',
+          body: { files: target.files.map(f => ({ id: f.id, range: f.range || '' })), mode: useMode },
+        });
+        target.profileResult = d;
+        if (d.context_text) target.product_context = d.context_text;
+        toast(`已识别产品配置${d.suggested_na_clauses?.length ? `，建议 ${d.suggested_na_clauses.length} 类条款预判 N/A` : ''}`);
+      } catch (e) {
+        toast(e.message, 'err');
+      }
+      target.profileLoading = false;
+    }
     const stdOptions = computed(() => standards.value.filter(s => s.category === view.value));
     watch(standards, list => {
       for (const cat of ['manual', 'label']) {
@@ -1091,7 +1130,10 @@ const app = createApp({
 
       await executeStreamCheck(w, '/api/check/stream', {
         category: cat, standard_ids: sids, order_no: w.order_no.trim(), project: w.project,
-        mode: w.mode, spellcheck: !!w.spellcheck, files: w.files.map(f => ({ id: f.id, range: f.range || '' })),
+        mode: w.mode, spellcheck: !!w.spellcheck,
+        red_flag_check: !!w.red_flag_check,
+        product_context: w.product_context || '',
+        files: w.files.map(f => ({ id: f.id, range: f.range || '' })),
       }, async (rec, aborted, d) => {
         w.result = rec;
         await loadOrders();
@@ -1102,7 +1144,7 @@ const app = createApp({
     }
     const fmtTime = s => `${Math.floor(s / 60)} 分 ${s % 60} 秒`;
 
-    // ---------- 单号管理与整改复查（完整保留并接入 SSE） ----------
+    // ---------- 单号管理与整改复查（完整保留并接入 SSE + v2.2 增量锁定） ----------
     const orders = ref([]), orderQuery = ref(''), orderDetail = ref(null);
     const orderTab = ref('manual'), activeRoundId = ref(null);
     const orderEdit = reactive({ project: '', note: '' });
@@ -1110,10 +1152,28 @@ const app = createApp({
     const comboPreviewOpen = ref(false);
     const comboStdBox = ref(null);
     const rc = reactive({
-      parent_id: null, files: [], mode: 'vision', spellcheck: false, uploading: false, loading: false,
+      parent_id: null, files: [], mode: 'vision', spellcheck: false,
+      incremental_recheck: true, unlock_clauses: [], red_flag_check: true, product_context: '',
+      uploading: false, loading: false,
       error: '', elapsed: 0, dragging: false, jobId: '', progressPct: 0, progressStage: '',
       batches: [], streamChars: 0, reasoningChars: 0, reasoningTail: '', failedBatches: [], aborting: false,
     });
+    function onUnlockClause(clause) {
+      const c = String(clause || '').trim();
+      if (!c) return;
+      if (view.value !== 'orders') {
+        return toast(`请进入【单号管理】后对条款 ${c} 执行解锁重审`, 'err');
+      }
+      if (!rc.unlock_clauses.includes(c)) {
+        rc.unlock_clauses.push(c);
+        toast(`已将 ${c} 加入下轮增量复核解锁重审清单`);
+      } else {
+        toast(`${c} 已在解锁重审清单中`);
+      }
+    }
+    function removeUnlockClause(clause) {
+      rc.unlock_clauses = rc.unlock_clauses.filter(x => x !== clause);
+    }
     const loadOrders = () => safe(async () => { orders.value = await api('/api/orders?q=' + encodeURIComponent(orderQuery.value)); });
     const orderRounds = computed(() => orderDetail.value ? (orderDetail.value[orderTab.value] || []) : []);
     const activeRound = computed(() => orderRounds.value.find(r => r.id === activeRoundId.value) || orderRounds.value[0] || null);
@@ -1164,6 +1224,7 @@ const app = createApp({
       activeRoundId.value = list[0]?.id ?? null;
       rc.parent_id = list[0]?.id ?? null;
       rc.files = []; rc.error = ''; rc.batches = []; rc.failedBatches = [];
+      rc.unlock_clauses = [];
     }
     watch(orderTab, syncOrderTab);
     async function openOrder(orderNo, preferCat = null) {
@@ -1223,10 +1284,15 @@ const app = createApp({
         project: orderDetail.value.project || base.project || '',
         mode: rc.mode,
         spellcheck: !!rc.spellcheck,
+        incremental_recheck: !!rc.incremental_recheck,
+        unlock_clauses: [...rc.unlock_clauses],
+        red_flag_check: !!rc.red_flag_check,
+        product_context: rc.product_context || '',
         parent_id: base.id,
         files: rc.files.map(f => ({ id: f.id, range: f.range || '' })),
       }, async (res, aborted, d) => {
         rc.files = [];
+        rc.unlock_clauses = [];
         await openOrder(orderDetail.value.order_no, orderTab.value);
         activeRoundId.value = res.id;
         await loadOrders();
@@ -1507,6 +1573,176 @@ const app = createApp({
       updateState.applying = false;
     }
 
+    // ---------- 跨载体“参数打架”一致性稽核 ----------
+    const CARRIER_ROLES = [
+      { k: 'manual', label: '说明书' },
+      { k: 'label', label: '铭牌/警告标签' },
+      { k: 'packaging', label: '彩盒/外箱展开图' },
+      { k: 'spec', label: '测试申请单/规格表' },
+    ];
+    const CARRIER_ROLE_MAP = Object.fromEntries(CARRIER_ROLES.map(r => [r.k, r.label]));
+    const CON_STATUS = {
+      CONFLICT: { label: '冲突', cls: 'bg-red-50 text-red-700 border-red-200 dark-badge-fail', dot: 'bg-red-600', row: 'row-fail' },
+      PARTIAL: { label: '缺失/单方', cls: 'bg-amber-50 text-amber-800 border-amber-200 dark-badge-partial', dot: 'bg-amber-500', row: 'row-partial' },
+      MATCH: { label: '一致', cls: 'bg-emerald-50 text-emerald-800 border-emerald-200 dark-badge-pass', dot: 'bg-emerald-600', row: '' },
+      NA: { label: '均未提及', cls: 'bg-zinc-100 text-zinc-600 border-zinc-200 dark-badge-na', dot: 'bg-zinc-400', row: '' },
+    };
+    const mkCarrier = (role = 'manual') => ({
+      role, file: null, range: '', manual_text: '', selectedLangs: [], uploading: false,
+    });
+    const conForm = reactive({
+      order_no: '', project: '', mode: 'auto', custom_fields_text: '',
+      carriers: [mkCarrier('manual'), mkCarrier('label')],
+      loading: false, error: '', result: null, filter: 'ALL',
+    });
+    const conAudits = ref([]);
+    const conQuery = ref('');
+    const loadConAudits = () => safe(async () => {
+      conAudits.value = await api('/api/consistency/audits?q=' + encodeURIComponent(conQuery.value));
+    });
+    const openConAudit = a => safe(async () => {
+      conForm.result = await api(`/api/consistency/audits/${a.id}`);
+      conForm.filter = 'ALL';
+      conForm.error = '';
+    });
+    const delConAudit = a => confirm('确定删除这条跨载体一致性稽核记录吗？') && safe(async () => {
+      await api(`/api/consistency/audits/${a.id}`, { method: 'DELETE' });
+      if (conForm.result?.id === a.id) conForm.result = null;
+      await loadConAudits();
+      toast('已删除稽核记录');
+    });
+    function addCarrier() {
+      if (conForm.carriers.length >= 4) return toast('最多支持同时稽核 4 份载体', 'err');
+      const used = new Set(conForm.carriers.map(c => c.role));
+      const next = CARRIER_ROLES.find(r => !used.has(r.k))?.k || 'packaging';
+      conForm.carriers.push(mkCarrier(next));
+    }
+    function removeCarrier(idx) {
+      if (conForm.carriers.length <= 2) return;
+      conForm.carriers.splice(idx, 1);
+    }
+    async function uploadCarrierFile(c, fileList) {
+      if (!fileList || !fileList.length) return;
+      const fd = new FormData();
+      fd.append('files', fileList[0]);
+      c.uploading = true;
+      await safe(async () => {
+        const res = await api('/api/upload', { method: 'POST', body: fd });
+        if (res && res[0]) {
+          c.file = res[0];
+          c.range = '';
+          c.selectedLangs = [];
+        }
+      });
+      c.uploading = false;
+    }
+    function onCarrierPick(c, e) { uploadCarrierFile(c, e.target.files); e.target.value = ''; }
+    function toggleCarrierLang(c, langCode) {
+      if (!c.file) return;
+      if (!Array.isArray(c.selectedLangs)) c.selectedLangs = [];
+      const idx = c.selectedLangs.indexOf(langCode);
+      if (idx === -1) c.selectedLangs.push(langCode);
+      else c.selectedLangs.splice(idx, 1);
+      if (!c.selectedLangs.length) { c.range = ''; return; }
+      const pages = [];
+      for (const l of (c.file.languages || [])) {
+        if (c.selectedLangs.includes(l.lang)) pages.push(...(l.pages || []));
+      }
+      c.range = formatPageRangesJS(pages);
+    }
+    const conHasUnbackedImage = computed(() => conForm.carriers.some(
+      c => c.file && c.file.type === 'image' && !(c.manual_text || '').trim()
+    ));
+    const conRows = computed(() => conForm.result?.result?.rows || []);
+    const conCounts = computed(() => {
+      const rs = conRows.value;
+      return {
+        total: rs.length,
+        conflict: rs.filter(r => r.status === 'CONFLICT').length,
+        partial: rs.filter(r => r.status === 'PARTIAL').length,
+        match: rs.filter(r => r.status === 'MATCH').length,
+        na: rs.filter(r => r.status === 'NA').length,
+      };
+    });
+    const conFilteredRows = computed(() => {
+      if (conForm.filter === 'ALL') return conRows.value;
+      return conRows.value.filter(r => r.status === conForm.filter);
+    });
+    async function runConsistencyAudit() {
+      if (!activeCfg.value || !activeCfg.value.model) return toast('请先在【API 设置】中添加并启用 API 配置并选择模型', 'err');
+      if (conForm.carriers.length < 2) return toast('请至少提供 2 份载体进行跨载体比对', 'err');
+      if ((isDeepSeekTextOnly.value || conForm.mode === 'text') && conHasUnbackedImage.value) {
+        conForm.error = '当前为纯文本模型，无法直接识图（如铭牌/彩盒照片）；请切换支持视觉的模型，或先在对应载体文本框粘贴铭牌文字后再比对。';
+        return toast(conForm.error, 'err');
+      }
+      for (let i = 0; i < conForm.carriers.length; i++) {
+        const c = conForm.carriers[i];
+        if (!c.file && !(c.manual_text || '').trim()) {
+          return toast(`第 ${i + 1} 份载体（${CARRIER_ROLE_MAP[c.role]}）请上传文件或填写人工核对文字`, 'err');
+        }
+        if (c.file && c.file.type === 'pdf' && rangeInfo({ ...c.file, range: c.range })?.error) {
+          return toast(`“${c.file.name}”页码范围有误：${rangeInfo({ ...c.file, range: c.range }).error}`, 'err');
+        }
+      }
+      conForm.loading = true;
+      conForm.error = '';
+      try {
+        const customFields = (conForm.custom_fields_text || '')
+          .split(/[\n,，;；]+/)
+          .map(s => s.trim())
+          .filter(Boolean);
+        const d = await api('/api/consistency/audit', {
+          method: 'POST',
+          body: {
+            order_no: conForm.order_no.trim(),
+            project: conForm.project.trim(),
+            mode: conForm.mode,
+            custom_fields: customFields,
+            carriers: conForm.carriers.map(c => ({
+              role: c.role,
+              file_id: c.file ? c.file.id : '',
+              range: c.range || '',
+              manual_text: (c.manual_text || '').trim(),
+            })),
+          },
+        });
+        conForm.result = d;
+        conForm.filter = 'ALL';
+        await loadConAudits();
+        toast(d.conflict_count ? `稽核完成：发现 ${d.conflict_count} 项参数冲突` : '稽核完成：未发现参数冲突');
+      } catch (e) {
+        conForm.error = e.message;
+        toast(e.message, 'err');
+      }
+      conForm.loading = false;
+    }
+    async function copyConMarkdown() {
+      const a = conForm.result;
+      const rows = a?.result?.rows || [];
+      if (!rows.length) return toast('暂无可复制的对照表', 'err');
+      const lines = [
+        `### 跨载体参数一致性稽核（单号：${a.order_no || '-'} | 样品：${a.project || '-'}）`,
+        '',
+        '| 比对维度 | 状态 | 各载体抽取参数 | 比对分析 |',
+        '|---|---|---|---|',
+      ];
+      for (const r of rows) {
+        const stLbl = (CON_STATUS[r.status]?.label) || r.status;
+        const vals = (r.values || [])
+          .map(v => `${CARRIER_ROLE_MAP[v.role] || v.role}: ${v.value || '未提及'}${v.location ? ` [${v.location}]` : ''}`)
+          .join('<br>');
+        const dim = (r.dimension || '').replace(/\|/g, '/');
+        const ana = (r.analysis || '').replace(/\|/g, '/').replace(/\n/g, ' ');
+        lines.push(`| ${dim} | ${stLbl} | ${vals.replace(/\|/g, '/')} | ${ana} |`);
+      }
+      try {
+        await navigator.clipboard.writeText(lines.join('\n'));
+        toast('已复制 Markdown 对照表');
+      } catch (e) {
+        toast('复制失败，请手动复制', 'err');
+      }
+    }
+
     // ---------- 提示词 ----------
     const promptTab = ref('manual');
     const promptData = reactive({ manual: null, label: null });
@@ -1534,10 +1770,11 @@ const app = createApp({
     watch(view, v => {
       if (v === 'history') { histDetail.value = null; loadHistory(); }
       if (v === 'orders') { loadOrders(); }
+      if (v === 'consistency') { loadConAudits(); }
     });
 
     onMounted(async () => {
-      loadConfigs(); loadStandards(); loadOrders(); loadPrompt('manual'); loadPrompt('label');
+      loadConfigs(); loadStandards(); loadOrders(); loadConAudits(); loadPrompt('manual'); loadPrompt('label');
       await loadUpdateStatus();
       if (updateState.auto_check) {
         setTimeout(() => checkUpdate(true), 2000);
@@ -1549,11 +1786,14 @@ const app = createApp({
       configs, activeCfg, isDeepSeekTextOnly, activate, modelOpen, modelQuery, filteredModels, selectModel, openModel, refreshing, refreshModels,
       testResults, testCfg, cfgForm, editCfg, applyDeepSeekPreset, saveCfg, delCfg,
       standards, stdTab, stdQuery, stdList, stdForm, editStd, saveStd, copyStd, delStd,
-      wb, cw, stdOptions, addStandardRow, removeStandardRow, matchedOrder, onOrderInput, onDrop, onPick, rangeInfo, toggleFileLang, imageCount, hasImageOnlyFiles,
+      wb, cw, detectProductProfile, stdOptions, addStandardRow, removeStandardRow, matchedOrder, onOrderInput, onDrop, onPick, rangeInfo, toggleFileLang, imageCount, hasImageOnlyFiles,
       fileIcon, fileDesc, fmtSize, runCheck, abortJob, retryFailedBatches, fmtTime,
       orders, orderQuery, orderDetail, orderTab, activeRoundId, orderRounds, activeRound, baseRound, basePendingIssues, orderEdit, rc,
+      onUnlockClause, removeUnlockClause,
       comboSel, comboPreviewOpen, comboStdBox, orderCombinedInfo, orderCombinedStd, orderCombinedExportUrl, copyOrderCombinedHtml,
       loadOrders, openOrder, saveOrderMeta, delOrder, goInitialCheck, onRcDrop, onRcPick, runRecheck, onOrderRoundUpdated, orderCatBadge,
+      CARRIER_ROLES, CARRIER_ROLE_MAP, CON_STATUS, conForm, conAudits, conQuery, conHasUnbackedImage, conRows, conCounts, conFilteredRows,
+      loadConAudits, openConAudit, delConAudit, addCarrier, removeCarrier, onCarrierPick, toggleCarrierLang, runConsistencyAudit, copyConMarkdown,
       pdfDrawer, openPdfPreview, switchPdfFile, stepPdfPage, onPdfImgError,
       chatDrawer, chatScroll, QUICK_QUESTIONS, openChatDrawer, clearChat, sendChat, onChatContentClick, renderChatMarkdown,
       emailModal, openEmailModal, rebuildEmail, copyEmailPlain, copyEmailHtml,

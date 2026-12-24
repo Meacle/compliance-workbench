@@ -291,10 +291,113 @@ class CheckIn(BaseModel):
     project: str = ""
     spellcheck: bool = False
     parent_id: int | None = None
+    incremental_recheck: bool = True
+    unlock_clauses: list[str] = []
+    red_flag_check: bool = True
+    product_context: str = ""
 
 
 def _eff_status(item):
     return item.get("manual_status") or item["status"]
+
+
+def plan_incremental_recheck(prev: dict, new_pages: list[dict], unlock_clauses: list[str] | None = None) -> dict:
+    """代码层锁定上一轮未改动页的已 PASS 条款，仅将 FAIL/PARTIAL/改动页波及/无页码/手动解锁条款送入大模型重审。"""
+    old_pages = db.get_doc_pages(prev["id"])
+    if not old_pages:
+        return {
+            "enabled": False,
+            "locked_items": [],
+            "recheck_clauses": [],
+            "diff": None,
+            "meta": {"enabled": False, "reason": "上一轮未缓存页级文本（旧版记录），已自动回退全量复查"},
+            "prompt_block": "",
+        }
+    if not new_pages:
+        return {
+            "enabled": False,
+            "locked_items": [],
+            "recheck_clauses": [],
+            "diff": None,
+            "meta": {"enabled": False, "reason": "新版文件未提取到页级文本（可能为纯扫描件），已自动回退全量复查"},
+            "prompt_block": "",
+        }
+    prev_items = ((prev.get("result") or {}).get("items")) or []
+    if not prev_items:
+        return {
+            "enabled": False,
+            "locked_items": [],
+            "recheck_clauses": [],
+            "diff": None,
+            "meta": {"enabled": False, "reason": "上一轮无结构化条款结果，已自动回退全量复查"},
+            "prompt_block": "",
+        }
+
+    diff = parsers.diff_pdf_pages(old_pages, new_pages)
+    changed_set = set(diff["changed_pages"])
+    unchanged_set = set(diff["unchanged_pages"])
+    unlock_list = [str(c).strip() for c in (unlock_clauses or []) if str(c).strip()]
+    unlock_set = {llm._clause_key(c) for c in unlock_list}
+
+    locked_items: list[dict] = []
+    recheck_clauses: list[str] = []
+
+    for x in prev_items:
+        clause = str(x.get("clause") or "").strip()
+        ckey = llm._clause_key(clause)
+        eff = _eff_status(x)
+        ev_pages = llm.extract_evidence_pages(x.get("location", ""))
+        can_lock = (
+            eff == "PASS"
+            and ckey not in unlock_set
+            and bool(ev_pages)
+            and all((p in unchanged_set and p not in changed_set) for p in ev_pages)
+        )
+        if can_lock:
+            cp = dict(x)
+            cp["status"] = "PASS"
+            if x.get("manual_status") == "PASS":
+                cp["manual_status"] = "PASS"
+            else:
+                cp.pop("manual_status", None)
+            cp["inherited_from_prev"] = True
+            cp["lock_reason"] = "上轮已通过且原页未改动"
+            locked_items.append(cp)
+        else:
+            recheck_clauses.append(clause or x.get("requirement_cn", "")[:20])
+
+    meta = {
+        "enabled": True,
+        "prev_id": prev["id"],
+        "prev_round": prev.get("round") or 1,
+        "locked_count": len(locked_items),
+        "recheck_count": len(recheck_clauses),
+        "locked_clauses": [x.get("clause") for x in locked_items],
+        "recheck_clauses": recheck_clauses,
+        "unlocked_clauses": unlock_list,
+        "changed_pages": diff["changed_pages"],
+        "unchanged_pages": diff["unchanged_pages"],
+        "added_pages": diff["added_pages"],
+        "removed_pages": diff["removed_pages"],
+        "diff_summary": diff["summary"],
+    }
+    chg_str = "、".join(f"P.{p}" for p in diff["changed_pages"]) or "无"
+    tgt_str = "、".join(recheck_clauses) or "无（全部已通过条款均未改动）"
+    prompt_block = (
+        f"\n\n## ⚡ 增量复核说明（已锁定 {len(locked_items)} 项未改动已 PASS 条款）\n"
+        f"- 改动/新增页码：{chg_str}\n"
+        f"- 页级差异摘要：{diff['summary']}\n"
+        f"- 本次待重审条款清单：{tgt_str}\n"
+        f"（已锁定的未改动 PASS 条款由代码层直接沿用，不必重复判定；请集中精力复核上述待重审条款及改动页波及条款。）"
+    )
+    return {
+        "enabled": True,
+        "locked_items": locked_items,
+        "recheck_clauses": recheck_clauses,
+        "diff": diff,
+        "meta": meta,
+        "prompt_block": prompt_block,
+    }
 
 
 def _build_prev_context(prev: dict) -> str:
@@ -330,7 +433,7 @@ def _hist_out(r):
     r["result"] = json.loads(r["result"]) if r.get("result") else None
     r["files"] = json.loads(r["files"] or "[]")
     r["file_refs"] = json.loads(r.get("file_refs") or "[]")
-    r["page_ranges"] = json.loads(r["page_ranges"] or "{}")
+    r["page_ranges"] = json.loads(r.get("page_ranges") or "{}")
     r["reasoning"] = r.get("reasoning") or ""
     sids = json.loads(r.get("standard_ids") or "[]")
     if not sids and r.get("standard_id"):
@@ -411,6 +514,8 @@ def _prepare_check_context(body: CheckIn):
         sys_prompt += prompts.RECHECK_ADDON
     if body.spellcheck:
         sys_prompt += prompts.SPELLCHECK_ADDON
+    if body.red_flag_check:
+        sys_prompt += prompts.RED_FLAG_ADDON
 
     proj = body.project.strip() or (prev.get("project") if prev else "")
     try:
@@ -418,55 +523,110 @@ def _prepare_check_context(body: CheckIn):
     except Exception:
         page_cache = []
 
+    inc = {"enabled": False, "locked_items": [], "recheck_clauses": [], "diff": None, "meta": None, "prompt_block": ""}
+    if prev:
+        if body.incremental_recheck:
+            inc = plan_incremental_recheck(prev, page_cache, body.unlock_clauses)
+        else:
+            inc["meta"] = {"enabled": False, "reason": "已选择全量重审模式"}
+
     return {
         "order_no": order_no, "round_no": round_no, "prev": prev, "project": proj,
         "cfg": cfg, "sids": sids, "stds": stds, "std_name": std_name, "std_content": std_content,
         "vision": vision, "files": files, "file_refs": file_refs, "ranges": ranges,
         "prev_block": prev_block, "multi_hint": multi_hint, "sys_prompt": sys_prompt,
-        "page_cache": page_cache,
+        "page_cache": page_cache, "product_context": (body.product_context or "").strip(),
+        "red_flag_check": bool(body.red_flag_check), "inc": inc,
     }
 
 
 @app.post("/api/check")
 def run_check(body: CheckIn):
-    """同步核查接口（向后兼容 V1）。"""
+    """同步核查接口（向后兼容 V1，支持 v2.2 增量复核/红旗扫雷/产品配置上下文）。"""
     ctx = _prepare_check_context(body)
     files, vision, cfg = ctx["files"], ctx["vision"], ctx["cfg"]
     prev = ctx["prev"]
+    inc = ctx["inc"]
 
-    try:
-        parts, n_img, ranges = parsers.build_content(files, vision)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-
-    header = (f"# 依据标准：{ctx['std_name']}{ctx['multi_hint']}\n\n## 标准条款原文（唯一核查依据）\n{ctx['std_content']}{ctx['prev_block']}\n\n"
-              f"# {'客户整改后的新版' if prev else '待核查'}文件（{CATS[body.category]}，单号：{ctx['order_no']}，第 {ctx['round_no']} 轮）\n"
-              f"共 {len(files)} 个文件：{'、'.join(f['name'] for f in files)}。" + (f"共发送图片 {n_img} 张。" if vision else ""))
-    extra = []
-    if prev:
-        extra.append("重点逐条对比上一轮待整改项是否已修改到位并输出 recheck 字段")
-    if body.spellcheck:
-        extra.append("同时检查文档拼写与语法并输出 language_issues 字段")
-    tail = "\n\n请严格依据上述标准原文逐条核查" + ("，" + "，".join(extra) if extra else "") + "，并只输出系统提示要求的 JSON。"
-    if vision:
-        content = [{"type": "text", "text": header}] + parts + [{"type": "text", "text": tail}]
-    else:
-        content = "\n\n".join([header] + [p["text"] for p in parts] + [tail])
+    ctx_block = (
+        f"\n\n## 产品配置与适用性上下文（工程师确认）\n{ctx['product_context']}"
+        if ctx["product_context"] else ""
+    )
 
     t0 = time.time()
-    try:
-        raw, reasoning = llm.chat_with_reasoning(
-            cfg, cfg["model"], [{"role": "system", "content": ctx["sys_prompt"]}, {"role": "user", "content": content}]
+    all_locked_zero_llm = inc["enabled"] and bool(inc["locked_items"]) and not inc["recheck_clauses"]
+    if all_locked_zero_llm:
+        raw, reasoning = "", ""
+        ranges = ctx["ranges"]
+        result = {
+            "summary": {
+                "overall_comment": "增量复核完成：上一轮全部已通过条款所涉原页均未变动，已全部自动锁定沿用（未调用大模型重审）。",
+                "total": 0, "pass": 0, "partial": 0, "fail": 0, "na": 0,
+            },
+            "items": [],
+            "recheck": {
+                "overall_diff": "本次改动未波及任何待整改或已通过条款，已直接沿用上一轮 PASS 结果。",
+                "rectifications": [],
+                "other_changes": [],
+            },
+        }
+        if ctx["red_flag_check"]:
+            result["red_flags"] = []
+    else:
+        try:
+            parts, n_img, ranges = parsers.build_content(files, vision)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
+        header = (
+            f"# 依据标准：{ctx['std_name']}{ctx['multi_hint']}\n\n"
+            f"## 标准条款原文（唯一核查依据）\n{ctx['std_content']}{ctx_block}{ctx['prev_block']}{inc['prompt_block']}\n\n"
+            f"# {'客户整改后的新版' if prev else '待核查'}文件（{CATS[body.category]}，单号：{ctx['order_no']}，第 {ctx['round_no']} 轮）\n"
+            f"共 {len(files)} 个文件：{'、'.join(f['name'] for f in files)}。" + (f"共发送图片 {n_img} 张。" if vision else "")
         )
-    except openai.OpenAIError as e:
-        raise HTTPException(502, llm.friendly_error(e))
-    if not raw.strip():
-        raise HTTPException(502, "模型返回了空内容，请更换模型或缩小页码范围后重试")
-    result = llm.extract_json(raw)
-    if result and body.spellcheck and "language_issues" not in result:
-        result["language_issues"] = []
-    if result and prev and "recheck" not in result:
-        result["recheck"] = {"overall_diff": "模型未返回结构化整改对比摘要，请查看下方全量条款对照。", "rectifications": [], "other_changes": []}
+        extra = []
+        if prev:
+            extra.append("重点逐条对比上一轮待整改项是否已修改到位并输出 recheck 字段")
+        if body.spellcheck:
+            extra.append("同时检查文档拼写与语法并输出 language_issues 字段")
+        if ctx["red_flag_check"]:
+            extra.append("同时执行红旗风险扫雷并输出 red_flags 字段")
+        tail = "\n\n请严格依据上述标准原文逐条核查" + ("，" + "，".join(extra) if extra else "") + "，并只输出系统提示要求的 JSON。"
+        if vision:
+            content = [{"type": "text", "text": header}] + parts + [{"type": "text", "text": tail}]
+        else:
+            content = "\n\n".join([header] + [p["text"] for p in parts] + [tail])
+
+        try:
+            raw, reasoning = llm.chat_with_reasoning(
+                cfg, cfg["model"], [{"role": "system", "content": ctx["sys_prompt"]}, {"role": "user", "content": content}]
+            )
+        except openai.OpenAIError as e:
+            raise HTTPException(502, llm.friendly_error(e))
+        if not raw.strip():
+            raise HTTPException(502, "模型返回了空内容，请更换模型或缩小页码范围后重试")
+        result = llm.extract_json(raw)
+        if result and body.spellcheck and "language_issues" not in result:
+            result["language_issues"] = []
+        if result and prev and "recheck" not in result:
+            result["recheck"] = {"overall_diff": "模型未返回结构化整改对比摘要，请查看下方全量条款对照。", "rectifications": [], "other_changes": []}
+        if result and ctx["red_flag_check"] and "red_flags" not in result:
+            result["red_flags"] = []
+
+    if result and (inc["locked_items"] or inc["meta"]):
+        dummy_job = batch_checker.CheckJob(
+            job_id="", category=body.category, order_no=ctx["order_no"], round_no=ctx["round_no"],
+            parent_id=prev["id"] if prev else None, project=ctx["project"], sids=ctx["sids"],
+            std_id=ctx["stds"][0]["id"], std_name=ctx["std_name"], std_content=ctx["std_content"],
+            files=files, file_refs=ctx["file_refs"], ranges=ranges, vision=vision,
+            spellcheck=bool(body.spellcheck), cfg=cfg, model=cfg["model"], sys_prompt=ctx["sys_prompt"],
+            prev_block=ctx["prev_block"], multi_hint=ctx["multi_hint"], page_cache=ctx["page_cache"],
+            batches=[], red_flag_check=ctx["red_flag_check"], product_context=ctx["product_context"],
+            locked_items=inc["locked_items"], incremental_meta=inc["meta"],
+            recheck_target_clauses=inc["recheck_clauses"],
+        )
+        result = batch_checker._merge_locked_items(result, dummy_job)
+
     s = result["summary"] if result else {}
     hid = db.execute(
         """INSERT INTO history(order_no,round,parent_id,project,category,standard_id,standard_ids,standard_name,standard_content,
@@ -489,10 +649,15 @@ def run_check(body: CheckIn):
 def run_check_stream(body: CheckIn):
     """V2 SSE 流式分批核查接口：实时逐页进度、心跳防超时、中止与断点重试。"""
     ctx = _prepare_check_context(body)
-    try:
-        batches = batch_checker.build_batches(ctx["files"])
-    except ValueError as e:
-        raise HTTPException(400, str(e))
+    inc = ctx["inc"]
+    all_locked_zero_llm = inc["enabled"] and bool(inc["locked_items"]) and not inc["recheck_clauses"]
+    if all_locked_zero_llm:
+        batches = []
+    else:
+        try:
+            batches = batch_checker.build_batches(ctx["files"])
+        except ValueError as e:
+            raise HTTPException(400, str(e))
     job = batch_checker.CheckJob(
         job_id=uuid.uuid4().hex,
         category=body.category,
@@ -516,6 +681,11 @@ def run_check_stream(body: CheckIn):
         multi_hint=ctx["multi_hint"],
         page_cache=ctx["page_cache"],
         batches=batches,
+        red_flag_check=ctx["red_flag_check"],
+        product_context=ctx["product_context"],
+        locked_items=inc["locked_items"],
+        incremental_meta=inc["meta"],
+        recheck_target_clauses=inc["recheck_clauses"],
     )
     batch_checker.register_job(job)
     return StreamingResponse(
@@ -539,10 +709,320 @@ def retry_check_job(job_id: str):
     job = batch_checker.get_job(job_id)
     if not job:
         raise HTTPException(404, "核查任务已过期，请重新发起核查")
+    latest_cfg = db.one("SELECT * FROM api_configs WHERE id=?", (job.cfg.get("id"),)) if job.cfg.get("id") else None
+    cfg = latest_cfg or job.cfg
+    if job.vision and llm.is_text_only_model(cfg.get("base_url", ""), job.model or cfg.get("model", ""), cfg):
+        raise HTTPException(
+            400,
+            "当前配置已切换为纯文本模型（或勾选了纯文本/无视觉开关），无法继续以视觉模式重试该批次；请取消该开关或切换支持视觉的模型后重试。",
+        )
+    job.cfg = cfg
     return StreamingResponse(
         batch_checker.run_job_stream(job, _hist_out, only_failed=True),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+# ---------------- 产品配置智能画像 ----------------
+
+class ProfileIn(BaseModel):
+    files: list[FileSel]
+    mode: str = "text"
+
+
+def _format_profile_context(profile: dict, suggested_na: list[dict]) -> str:
+    labels = [
+        ("category", "产品大类"), ("frame_material", "主体/车架材质"), ("brake_type", "制动方式"),
+        ("foldable", "折叠结构"), ("quick_release", "快拆结构"), ("is_epac", "电助力/带电池电机"),
+        ("fitness_class", "使用等级/骑行分类"), ("target_user", "适用人群"),
+    ]
+    lines = []
+    for k, lbl in labels:
+        v = str(profile.get(k) or "").strip()
+        if v and v != "未提及":
+            lines.append(f"- {lbl}：{v}")
+    if profile.get("summary"):
+        lines.append(f"- 配置摘要：{profile['summary']}")
+    if suggested_na:
+        lines.append("- 建议预判为 N/A 的条款类别：" + "；".join(
+            f"{x.get('category')}（{x.get('reason')}）" for x in suggested_na if x.get("category")
+        ))
+    return "\n".join(lines)
+
+
+@app.post("/api/profile")
+def detect_product_profile(body: ProfileIn):
+    cfg = db.one("SELECT * FROM api_configs WHERE is_active=1")
+    if not cfg or not cfg.get("model"):
+        raise HTTPException(400, "请先在【API 设置】中配置接口并选择模型")
+    if not body.files:
+        raise HTTPException(400, "请先上传说明书文件")
+    vision = body.mode != "text"
+    if vision and llm.is_text_only_model(cfg.get("base_url", ""), cfg.get("model", ""), cfg):
+        raise HTTPException(400, "当前选用的是纯文本模型，产品配置快速识别请使用【纯文本】模式或切换支持视觉的模型。")
+
+    files = []
+    for f in body.files:
+        p = _upload_path(f.id)
+        files.append({"id": f.id, "path": p, "name": p.name, "range": f.range})
+
+    if vision:
+        try:
+            parts, n_img, _ = parsers.build_content(
+                [{**f, "pages": parsers.parse_page_range(f.get("range"), parsers.file_info(f["path"])["pages"])[:4]}
+                 if parsers.kind_of(f["path"]) == "pdf" else f for f in files],
+                vision=True,
+            )
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        user_content = [{"type": "text", "text": f"请识别以下文档封面与前几页规格表中的产品配置（共 {n_img} 张图）："}] + parts
+    else:
+        sample = parsers.extract_profile_sample_text(files, max_pages=6, max_chars=16000)
+        if not sample.strip():
+            raise HTTPException(400, "未能提取到可用于配置识别的文本（可能为纯图片/扫描封面），请手工填写产品配置上下文或切换视觉模式。")
+        user_content = f"以下是说明书封面、目录及前几页规格表提取文本，请识别产品配置并给出建议标为 N/A 的条款类别：\n\n{sample}"
+
+    try:
+        raw, reasoning = llm.chat_with_reasoning(
+            cfg, cfg["model"],
+            [{"role": "system", "content": prompts.PRODUCT_PROFILE_PROMPT}, {"role": "user", "content": user_content}],
+        )
+    except openai.OpenAIError as e:
+        raise HTTPException(502, llm.friendly_error(e))
+
+    parsed = llm.extract_generic_json(raw) or {}
+    profile = parsed.get("profile") if isinstance(parsed.get("profile"), dict) else {}
+    suggested_na = [
+        {"category": str(x.get("category") or "").strip(), "reason": str(x.get("reason") or "").strip()}
+        for x in (parsed.get("suggested_na_clauses") or [])
+        if isinstance(x, dict) and str(x.get("category") or "").strip()
+    ]
+    return {
+        "profile": profile,
+        "suggested_na_clauses": suggested_na,
+        "context_text": _format_profile_context(profile, suggested_na),
+        "reasoning": reasoning,
+        "raw": raw,
+    }
+
+
+# ---------------- 跨载体“参数打架”一致性稽核 ----------------
+
+CARRIER_ROLE_LABEL = {
+    "manual": "说明书",
+    "label": "铭牌/警告标签",
+    "packaging": "彩盒/外箱展开图",
+    "spec": "测试申请单/规格表",
+}
+
+
+class CarrierIn(BaseModel):
+    file_id: str = ""
+    role: str = "manual"
+    range: str = ""
+    manual_text: str = ""
+
+
+class ConsistencyAuditIn(BaseModel):
+    order_no: str = ""
+    project: str = ""
+    carriers: list[CarrierIn]
+    custom_fields: list[str] = []
+    mode: str = "auto"
+
+
+def _audit_out(r):
+    if not r:
+        return None
+    d = dict(r)
+    d["carriers"] = json.loads(d.get("carriers") or "[]")
+    d["custom_fields"] = json.loads(d.get("custom_fields") or "[]")
+    d["result"] = json.loads(d["result"]) if d.get("result") else None
+    d["reasoning"] = d.get("reasoning") or ""
+    return d
+
+
+@app.post("/api/consistency/audit")
+def run_consistency_audit(body: ConsistencyAuditIn):
+    if not (2 <= len(body.carriers) <= 4):
+        raise HTTPException(400, "跨载体一致性稽核需提供 2 到 4 份载体（如说明书 + 铭牌 + 彩盒 + 规格表）")
+    cfg = db.one("SELECT * FROM api_configs WHERE is_active=1")
+    if not cfg or not cfg.get("model"):
+        raise HTTPException(400, "请先在【API 设置】中添加并启用 API 配置并选择模型")
+
+    is_text_only = llm.is_text_only_model(cfg.get("base_url", ""), cfg.get("model", ""), cfg)
+    if body.mode == "vision" and is_text_only:
+        raise HTTPException(
+            400,
+            "当前选用的是纯文本模型（或已勾选纯文本/无视觉开关），无法使用视觉识图模式；请切换支持视觉的模型，或改用纯文本模式并粘贴铭牌文字后再比对。",
+        )
+
+    resolved = []
+    has_visual_file = False
+    for idx, c in enumerate(body.carriers, 1):
+        role = c.role if c.role in CARRIER_ROLE_LABEL else "manual"
+        mtext = (c.manual_text or "").strip()
+        if not c.file_id and not mtext:
+            raise HTTPException(400, f"第 {idx} 份载体（{CARRIER_ROLE_LABEL[role]}）既未上传文件也未填写人工核对文字")
+        entry = {"role": role, "file_id": c.file_id, "range": c.range, "manual_text": mtext, "path": None, "name": "", "kind": "text", "pages": 0}
+        if c.file_id:
+            p = _upload_path(c.file_id)
+            info = parsers.file_info(p)
+            kind = parsers.kind_of(p)
+            entry.update({"path": p, "name": p.name, "kind": kind, "pages": info.get("pages", 0)})
+            if kind == "image":
+                has_visual_file = True
+                if not mtext:
+                    if is_text_only:
+                        raise HTTPException(
+                            400,
+                            f"当前为纯文本模型，无法直接识图（载体“{p.name}”为纯图片）；请切换支持视觉的模型，或先在该载体文本框粘贴铭牌文字后再比对。",
+                        )
+                    if body.mode == "text":
+                        raise HTTPException(
+                            400,
+                            f"当前选择的是纯文本模式，无法直接读取纯图片载体“{p.name}”；请切换为自动/视觉模式，或在该载体文本框粘贴文字后再比对。",
+                        )
+            elif kind == "pdf":
+                has_visual_file = True
+                if c.range:
+                    try:
+                        parsers.parse_page_range(c.range, info["pages"])
+                    except ValueError as e:
+                        raise HTTPException(400, str(e))
+        resolved.append(entry)
+
+    use_vision = (body.mode == "vision") or (body.mode == "auto" and not is_text_only and has_visual_file)
+    parts = []
+    n_img = 0
+    carrier_meta = []
+    for idx, e in enumerate(resolved, 1):
+        role_cn = CARRIER_ROLE_LABEL[e["role"]]
+        fname = e["name"] or f"人工录入文本_{idx}"
+        carrier_meta.append({
+            "role": e["role"],
+            "role_label": role_cn,
+            "file_id": e["file_id"],
+            "file_name": fname,
+            "range": e["range"],
+            "has_manual_text": bool(e["manual_text"]),
+            "kind": e["kind"],
+        })
+        parts.append({"type": "text", "text": f"\n\n===== 载体 {idx}：{role_cn}（role={e['role']}，文件名：{fname}） ====="})
+        if e["manual_text"]:
+            parts.append({"type": "text", "text": f"【工程师补充/核对文字】\n{e['manual_text']}"})
+        if e["path"] is not None:
+            file_use_vision = use_vision and (e["kind"] == "image" or (e["kind"] == "pdf" and e["pages"] <= 10))
+            if e["kind"] == "image" and not use_vision:
+                parts.append({"type": "text", "text": "（注：图片载体未启用视觉识图，以上仅参考工程师补充/核对文字。）"})
+            else:
+                try:
+                    c_parts, c_nimg, _ = parsers.build_content(
+                        [{"id": e["file_id"], "path": e["path"], "name": e["name"], "range": e["range"]}],
+                        vision=file_use_vision,
+                    )
+                    parts.extend(c_parts)
+                    n_img += c_nimg
+                    if use_vision and e["kind"] == "pdf" and e["pages"] > 10:
+                        parts.append({"type": "text", "text": "（注：该 PDF 超过 10 页，为避免上下文超限已自动切换为矢量文本提取比对。）"})
+                except ValueError as err:
+                    raise HTTPException(400, str(err))
+
+    custom_fields = [x.strip() for x in (body.custom_fields or []) if str(x).strip()]
+    custom_block = ""
+    if custom_fields:
+        custom_block = "\n\n【用户自定义增补比对维度（请一并加入 rows 输出）】\n" + "\n".join(f"- {f}" for f in custom_fields)
+    header = (
+        f"# 跨载体参数一致性稽核任务\n"
+        f"- 单号：{body.order_no.strip() or '未填写'}\n"
+        f"- 样品/项目：{body.project.strip() or '未填写'}\n"
+        f"- 参比载体数量：{len(resolved)} 份" + (f"（含图片 {n_img} 张）" if use_vision else "（纯文本提取比对）")
+        + custom_block
+    )
+    tail = "\n\n请逐一提取各载体在 8 大必查维度（及自定义增补维度）上的参数值，执行合理单位换算后判定 CONFLICT / PARTIAL / MATCH / NA，并只输出系统提示要求的 JSON。"
+
+    if use_vision:
+        user_content = [{"type": "text", "text": header}] + parts + [{"type": "text", "text": tail}]
+    else:
+        user_content = "\n\n".join([header] + [p["text"] for p in parts if p.get("type") == "text"] + [tail])
+
+    t0 = time.time()
+    try:
+        raw, reasoning = llm.chat_with_reasoning(
+            cfg, cfg["model"],
+            [{"role": "system", "content": prompts.CONSISTENCY_AUDIT_PROMPT}, {"role": "user", "content": user_content}],
+        )
+    except openai.OpenAIError as e:
+        raise HTTPException(502, llm.friendly_error(e))
+    if not raw.strip():
+        raise HTTPException(502, "模型返回了空内容，请重试或更换模型")
+
+    parsed = llm.extract_generic_json(raw)
+    result = llm.normalize_consistency_result(parsed)
+    s = (result or {}).get("summary") or {}
+    aid = db.execute(
+        """INSERT INTO consistency_audits(order_no,project,carriers,custom_fields,model,config_name,mode,result,raw,reasoning,
+           conflict_count,partial_count,match_count,duration,created_at)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (
+            body.order_no.strip(), body.project.strip(),
+            json.dumps(carrier_meta, ensure_ascii=False),
+            json.dumps(custom_fields, ensure_ascii=False),
+            cfg["model"], cfg["name"], "vision" if use_vision else "text",
+            json.dumps(result, ensure_ascii=False) if result else None,
+            raw, reasoning,
+            s.get("conflict_count", 0), s.get("partial_count", 0), s.get("match_count", 0),
+            round(time.time() - t0, 1), db.now(),
+        ),
+    )
+    return _audit_out(db.one("SELECT * FROM consistency_audits WHERE id=?", (aid,)))
+
+
+@app.get("/api/consistency/audits")
+def list_consistency_audits(q: str = ""):
+    like = f"%{q.strip()}%"
+    rows = db.query(
+        """SELECT id,order_no,project,carriers,custom_fields,model,config_name,mode,
+           conflict_count,partial_count,match_count,duration,created_at,
+           (result IS NULL) AS unstructured
+           FROM consistency_audits
+           WHERE order_no LIKE ? OR project LIKE ? OR carriers LIKE ?
+           ORDER BY id DESC LIMIT 100""",
+        (like, like, like),
+    )
+    for r in rows:
+        r["carriers"] = json.loads(r.get("carriers") or "[]")
+        r["custom_fields"] = json.loads(r.get("custom_fields") or "[]")
+    return rows
+
+
+@app.get("/api/consistency/audits/{aid}")
+def get_consistency_audit(aid: int):
+    r = db.one("SELECT * FROM consistency_audits WHERE id=?", (aid,))
+    if not r:
+        raise HTTPException(404, "一致性稽核记录不存在")
+    return _audit_out(r)
+
+
+@app.delete("/api/consistency/audits/{aid}")
+def delete_consistency_audit(aid: int):
+    db.execute("DELETE FROM consistency_audits WHERE id=?", (aid,))
+    return {"ok": True}
+
+
+@app.get("/api/consistency/audits/{aid}/export")
+def export_consistency_audit(aid: int):
+    r = db.one("SELECT * FROM consistency_audits WHERE id=?", (aid,))
+    if not r:
+        raise HTTPException(404, "一致性稽核记录不存在")
+    audit = _audit_out(r)
+    data = report.build_consistency_report(audit)
+    fname = quote(report.consistency_report_filename(audit))
+    return Response(
+        data,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": f"attachment; filename=consistency_audit.docx; filename*=UTF-8''{fname}"},
     )
 
 

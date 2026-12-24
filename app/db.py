@@ -40,6 +40,13 @@ CREATE TABLE IF NOT EXISTS chat_messages(
   id INTEGER PRIMARY KEY AUTOINCREMENT, history_id INTEGER NOT NULL,
   role TEXT NOT NULL, content TEXT NOT NULL, reasoning TEXT DEFAULT '', created_at TEXT);
 CREATE INDEX IF NOT EXISTS idx_chat_messages_hid ON chat_messages(history_id, id);
+CREATE TABLE IF NOT EXISTS consistency_audits(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, order_no TEXT DEFAULT '', project TEXT DEFAULT '',
+  carriers TEXT DEFAULT '[]', custom_fields TEXT DEFAULT '[]',
+  model TEXT DEFAULT '', config_name TEXT DEFAULT '', mode TEXT DEFAULT 'text',
+  result TEXT, raw TEXT DEFAULT '', reasoning TEXT DEFAULT '',
+  conflict_count INTEGER DEFAULT 0, partial_count INTEGER DEFAULT 0, match_count INTEGER DEFAULT 0,
+  duration REAL DEFAULT 0, created_at TEXT);
 """
 
 

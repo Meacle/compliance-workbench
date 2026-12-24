@@ -337,6 +337,33 @@ def _append_record_body(doc, rec: dict, section_prefix: str = "", include_append
     _fix_widths(t)
     if s.get("overall_comment"):
         _para(doc, "总体评述：" + s["overall_comment"], 10)
+    inc = result.get("incremental")
+    if isinstance(inc, dict) and inc.get("enabled"):
+        _para(
+            doc,
+            f"⚡ 增量复核：已自动锁定沿用上一轮未改动已 PASS 条款 {inc.get('locked_count', 0)} 项（节省大模型重审），仅重审待整改/改动页波及条款 {inc.get('recheck_count', 0)} 项。页级差异：{inc.get('diff_summary') or ''}",
+            9, color="1E40AF",
+        )
+
+    # 2.2 红旗风险警示（如开启且检出）
+    red_flags = result.get("red_flags") or []
+    if red_flags:
+        _heading(doc, h("二（附）", "2（附）", f"红旗风险警示（共 {len(red_flags)} 项 · 低标高宣/前后矛盾/危险机翻）"))
+        t = _table(doc, ["序号", "风险类别", "级别", "页码定位", "风险标题", "说明与原文摘录"],
+                   [1.0, 3.6, 1.8, 2.6, 4.5, 12.5])
+        for i, rf in enumerate(red_flags, 1):
+            c = _add_row(t)
+            sev = (rf.get("severity") or "MEDIUM").upper()
+            _write(c[0], i, center=True)
+            _write(c[1], rf.get("category"), 8.5, True, "C0392B")
+            _write(c[2], "高危" if sev == "HIGH" else "提示", 8.5, True, "C0392B" if sev == "HIGH" else "B7950B", center=True)
+            _write(c[3], rf.get("location"), 8.5, center=True)
+            _write(c[4], rf.get("title"), 9, True)
+            desc = " / ".join(filter(None, [rf.get("detail"), f"原文：{rf.get('quote')}" if rf.get("quote") else ""]))
+            _write(c[5], desc, 8.5)
+            for cell in c:
+                _shade(cell, "FADBD8" if sev == "HIGH" else "FCF3CF")
+        _fix_widths(t)
 
     # 2.5 整改复查对比（如本次为复查）
     rc = result.get("recheck")
@@ -408,14 +435,24 @@ def _append_record_body(doc, rec: dict, section_prefix: str = "", include_append
         _write(c[0], i, center=True)
         _write(c[1], x["clause"])
         _write(c[2], x["requirement_cn"])
-        _status_cell(c[3], x["status"])
+        if x.get("inherited_from_prev"):
+            _write(c[3], "🔒 沿用上轮\nPASS", 8.5, True, "1E8449", center=True)
+        else:
+            _status_cell(c[3], x["status"])
         _status_cell(c[4], st, manual=True)
         _write(c[5], x["location"])
         _write(c[6], x["manual_quote"], 8.5)
-        _write(c[7], x["gap_analysis"], highlight=WD_COLOR_INDEX.YELLOW if st == "FAIL" else None)
+        gap_txt = x["gap_analysis"]
+        if x.get("inherited_from_prev"):
+            reason = x.get("lock_reason") or "上轮已通过且原页未改动"
+            gap_txt = f"【{reason}】{gap_txt}" if gap_txt else f"【{reason}】"
+        _write(c[7], gap_txt, highlight=WD_COLOR_INDEX.YELLOW if st == "FAIL" else None)
         if st in ROW_FILL:
             for cell in c:
                 _shade(cell, ROW_FILL[st])
+        elif x.get("inherited_from_prev"):
+            for cell in c:
+                _shade(cell, "EAFAF1")
     _fix_widths(t)
 
     # 5. 表三：拼写与语法检查（开启时）
@@ -585,3 +622,108 @@ def order_report_filename(order: dict, manual_rec: dict | None = None, label_rec
         parts.append("+".join(tags))
     parts.append(date)
     return "_".join(filter(None, parts)) + ".docx"
+
+
+CONSISTENCY_LABEL = {"CONFLICT": "🔴 冲突", "PARTIAL": "🟡 缺失/单方", "MATCH": "🟢 一致", "NA": "⚪ 均未提及"}
+CONSISTENCY_COLOR = {"CONFLICT": "C0392B", "PARTIAL": "B7950B", "MATCH": "1E8449", "NA": "5D6D7E"}
+CONSISTENCY_FILL = {"CONFLICT": "FADBD8", "PARTIAL": "FCF3CF", "MATCH": "EAFAF1"}
+CARRIER_ROLE_LABEL = {
+    "manual": "说明书",
+    "label": "铭牌/警告标签",
+    "packaging": "彩盒/外箱展开图",
+    "spec": "测试申请单/规格表",
+}
+
+
+def build_consistency_report(audit: dict) -> bytes:
+    """生成跨载体一致性稽核摘要 Word 报告。"""
+    doc = _init_doc()
+    title = doc.add_paragraph()
+    title.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    _font(title.add_run("跨载体参数一致性稽核报告"), 18, True, TITLE_COLOR)
+
+    carriers = audit.get("carriers") or []
+    result = audit.get("result") or {}
+    summary = result.get("summary") or {}
+    rows = result.get("rows") or []
+
+    _heading(doc, "一、稽核任务信息")
+    carrier_lines = "\n".join(
+        f"{CARRIER_ROLE_LABEL.get(c.get('role'), c.get('role'))}：{c.get('file_name') or c.get('name') or '（人工补充文本）'}"
+        + ("（含人工补充文本）" if c.get("has_manual_text") else "")
+        for c in carriers
+    )
+    info = [
+        ("单号", audit.get("order_no") or "未填写"),
+        ("样品型号 / 项目名称", audit.get("project") or "未填写"),
+        ("参比载体", carrier_lines or "无"),
+        ("自定义增补维度", "、".join(audit.get("custom_fields") or []) or "无"),
+        ("稽核时间", audit.get("created_at") or datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
+        ("使用模型 / 模式", f"{audit.get('model') or ''}（{'视觉识图' if audit.get('mode') == 'vision' else '纯文本'}）"),
+    ]
+    t = _table(doc, ["项目", "内容"], [6, 20])
+    for k, v in info:
+        c = _add_row(t)
+        _write(c[0], k, 10, True)
+        _shade(c[0], LABEL_FILL)
+        _write(c[1], v, 10)
+    _fix_widths(t)
+
+    _heading(doc, "二、一致性汇总")
+    t = _table(doc, ["总维度数", "🔴 冲突", "🟡 缺失/仅单方", "🟢 一致", "⚪ 均未提及"], [5.2] * 5)
+    c = _add_row(t)
+    vals = [
+        len(rows),
+        sum(1 for r in rows if r.get("status") == "CONFLICT"),
+        sum(1 for r in rows if r.get("status") == "PARTIAL"),
+        sum(1 for r in rows if r.get("status") == "MATCH"),
+        sum(1 for r in rows if r.get("status") == "NA"),
+    ]
+    for cell, val, color in zip(c, vals, ["1F3864", "C0392B", "B7950B", "1E8449", "5D6D7E"]):
+        _write(cell, val, 14, True, color, center=True)
+    _fix_widths(t)
+    if summary.get("overall_comment"):
+        _para(doc, "总体评述：" + summary["overall_comment"], 10)
+
+    _heading(doc, "三、跨载体参数对齐矩阵")
+    if rows:
+        t = _table(doc, ["序号", "比对维度", "状态", "各载体抽取参数与原文位置", "比对分析与统一建议"],
+                   [1.0, 4.2, 2.8, 10.2, 7.8])
+        for i, r in enumerate(rows, 1):
+            c = _add_row(t)
+            st = r.get("status") or "NA"
+            _write(c[0], i, center=True)
+            _write(c[1], r.get("dimension"), 9, True)
+            _write(c[2], CONSISTENCY_LABEL.get(st, st), 9, True, CONSISTENCY_COLOR.get(st), center=True)
+            val_lines = []
+            for v in (r.get("values") or []):
+                rl = CARRIER_ROLE_LABEL.get(v.get("role"), v.get("role") or "载体")
+                fn = f"({v.get('file_name')})" if v.get("file_name") else ""
+                loc = f" [{v.get('location')}]" if v.get("location") else ""
+                q = f"\n  原文：{v.get('quote')}" if v.get("quote") else ""
+                val_lines.append(f"• {rl}{fn}{loc}：{v.get('value') or '未提及'}{q}")
+            _write(c[3], "\n".join(val_lines) or "无明细", 8.5)
+            _write(c[4], r.get("analysis"), 8.5)
+            if st in CONSISTENCY_FILL:
+                for cell in c:
+                    _shade(cell, CONSISTENCY_FILL[st])
+        _fix_widths(t)
+    else:
+        _para(doc, "未生成结构化对照行。", 10, color="5D6D7E")
+
+    doc.add_paragraph()
+    _para(doc, "注：本报告由 AI 辅助生成，涉及数值换算与冲突结论请测试工程师结合原文件及实物复核确认。", 9, color="7F8C8D")
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
+
+
+def consistency_report_filename(audit: dict) -> str:
+    date = (audit.get("created_at") or datetime.now().strftime("%Y-%m-%d"))[:10].replace("-", "")
+    parts = ["跨载体一致性稽核报告"]
+    if audit.get("order_no"):
+        parts.append(_clean_fname(audit["order_no"]))
+    parts.append(_clean_fname(audit.get("project")) or "未命名样品")
+    parts.append(date)
+    return "_".join(filter(None, parts)) + ".docx"
+

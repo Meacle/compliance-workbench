@@ -1,5 +1,6 @@
 """文件解析：PDF(PyMuPDF) / Word(python-docx) / Excel(openpyxl) / 图片(Pillow)。"""
 import base64
+import difflib
 import io
 import re
 from collections import Counter
@@ -584,4 +585,118 @@ def build_content(files, vision: bool, on_progress=None):
                     if b64:
                         add_img(f"{name} 内嵌图片 {i}", b64)
     return parts, n_img, ranges
+
+
+def _norm_diff_text(text: str) -> str:
+    """标准化页面文本用于差异比对（忽略多余空白、全角空格、页眉换行抖动）。"""
+    t = str(text or "").replace("\u3000", " ").replace("\u00a0", " ")
+    t = re.sub(r"（本页无可提取文本[^）]*）", "", t)
+    t = re.sub(r"\s+", " ", t).strip().lower()
+    return t
+
+
+def diff_pdf_pages(old_pages: list[dict], new_pages: list[dict], sim_threshold: float = 0.985) -> dict:
+    """对新旧版本文档按页码做标准化文本差异比对。
+
+    返回 changed_pages / unchanged_pages / added_pages / removed_pages / page_diffs / summary。
+    """
+    old_map: dict[int, str] = {}
+    for p in old_pages or []:
+        pno = int(p.get("page_no") or p.get("page") or 1)
+        old_map[pno] = (old_map.get(pno, "") + "\n" + str(p.get("text") or "")).strip()
+
+    new_map: dict[int, str] = {}
+    for p in new_pages or []:
+        pno = int(p.get("page_no") or p.get("page") or 1)
+        new_map[pno] = (new_map.get(pno, "") + "\n" + str(p.get("text") or "")).strip()
+
+    all_nums = sorted(set(old_map) | set(new_map))
+    changed_pages: list[int] = []
+    unchanged_pages: list[int] = []
+    added_pages: list[int] = []
+    removed_pages: list[int] = []
+    page_diffs: list[dict] = []
+
+    for pno in all_nums:
+        in_old = pno in old_map
+        in_new = pno in new_map
+        if in_new and not in_old:
+            added_pages.append(pno)
+            changed_pages.append(pno)
+            page_diffs.append({"page_no": pno, "similarity": 0.0, "status": "added"})
+            continue
+        if in_old and not in_new:
+            removed_pages.append(pno)
+            page_diffs.append({"page_no": pno, "similarity": 0.0, "status": "removed"})
+            continue
+        norm_old = _norm_diff_text(old_map[pno])
+        norm_new = _norm_diff_text(new_map[pno])
+        if norm_old == norm_new:
+            if not norm_new:
+                # 双方均无文字层（如纯扫描页），保守视为可能已变动以免漏检
+                changed_pages.append(pno)
+                page_diffs.append({"page_no": pno, "similarity": 0.0, "status": "scan_unknown"})
+            else:
+                unchanged_pages.append(pno)
+                page_diffs.append({"page_no": pno, "similarity": 1.0, "status": "unchanged"})
+            continue
+        sim = difflib.SequenceMatcher(None, norm_old, norm_new).ratio()
+        if sim >= sim_threshold:
+            unchanged_pages.append(pno)
+            page_diffs.append({"page_no": pno, "similarity": round(sim, 4), "status": "unchanged"})
+        else:
+            changed_pages.append(pno)
+            page_diffs.append({"page_no": pno, "similarity": round(sim, 4), "status": "changed"})
+
+    parts = []
+    if changed_pages:
+        parts.append(f"改动/新增 {len(changed_pages)} 页（第 {_format_page_ranges(changed_pages)} 页）")
+    else:
+        parts.append("无实质改动页")
+    if unchanged_pages:
+        parts.append(f"未改动 {len(unchanged_pages)} 页")
+    if removed_pages:
+        parts.append(f"移除 {len(removed_pages)} 页（第 {_format_page_ranges(removed_pages)} 页）")
+    return {
+        "changed_pages": changed_pages,
+        "unchanged_pages": unchanged_pages,
+        "added_pages": added_pages,
+        "removed_pages": removed_pages,
+        "page_diffs": page_diffs,
+        "summary": "，".join(parts),
+    }
+
+
+def extract_profile_sample_text(files: list[dict], max_pages: int = 6, max_chars: int = 16000) -> str:
+    """快速抽取封面、目录及前几页规格表文本，用于低成本产品配置智能画像。"""
+    chunks = []
+    used = 0
+    for f in files:
+        path = Path(f["path"])
+        name = f["name"]
+        kind = kind_of(path)
+        if kind == "pdf":
+            with open_pdf(path) as d:
+                total = d.page_count
+                pages = parse_page_range(f.get("range"), total) if f.get("range") else list(range(1, total + 1))
+                picked = pages[:max_pages]
+                chunks.append(f"##### 文件：{name}（共 {total} 页，抽取前 {len(picked)} 页：P.{picked[0]}~P.{picked[-1]}）")
+                for p in picked:
+                    t = d[p - 1].get_text().strip() or "（本页无矢量文本，可能为封面图片或扫描页）"
+                    seg = f"--- [P.{p}] ---\n{t}"
+                    if used + len(seg) > max_chars:
+                        chunks.append(seg[: max(0, max_chars - used)])
+                        used = max_chars
+                        break
+                    chunks.append(seg)
+                    used += len(seg)
+        elif kind in ("docx", "xlsx"):
+            text, _ = docx_extract(path) if kind == "docx" else xlsx_extract(path)
+            seg = f"##### 文件：{name}\n{(text or '')[:max_chars - used]}"
+            chunks.append(seg)
+            used += len(seg)
+        if used >= max_chars:
+            break
+    return "\n\n".join(chunks)
+
 

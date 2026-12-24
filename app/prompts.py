@@ -86,8 +86,9 @@ SPELLCHECK_ADDON = r"""
 RECHECK_ADDON = r"""
 ## 附加任务：整改复查与版本异同对比（本次为客户整改后的复查）
 用户消息中同时附带了【上一轮核查记录与通知客户整改的不符合/不完整项清单】，以及【客户修改后的新版文件】。
+如果用户消息注明处于【增量复核模式】（部分未改动已 PASS 条款已在代码层锁定继承），你只需重点复核【待重审条款清单】与改动页波及的条款（不必重复输出已锁定的条款，若输出系统也将以锁定值为准）；若是全量复查，则对全量条款逐条核查。
 你必须同时完成两件事，并在同一个 JSON 根对象中返回：
-1. 照常依据标准原文对新版文件进行完整的全量条款逐条核查，输出完整的 "summary" 与 "items"（注意：新版文件中已经补充完整的内容应判 PASS，仍缺失或未按要求改到位的判 FAIL 或 PARTIAL）。
+1. 依据标准原文对待核查条款进行逐条核查，输出完整的 "summary" 与 "items"（注意：新版文件中已经补充完整的内容应判 PASS，仍缺失或未按要求改到位的判 FAIL 或 PARTIAL）。
 2. 在 JSON 根对象中新增 "recheck" 对象，专门汇报“客户是否按上一轮整改通知完成修改”以及“新版与上一轮的异同点”：
 "recheck": {
   "overall_diff": "整体修改对比总结（2-5句：明确告知客户是否已按上次通知完成全部整改，还剩哪些未改到位，以及新版文件的其他明显改动）",
@@ -113,6 +114,95 @@ RECHECK_ADDON = r"""
 - 上一轮【待整改项清单】里的每一条都必须在 rectifications 中逐一回应，不得遗漏。
 - 严格核对新版文件中是否真的修改到位（包括规定的警示词、数值、完整语句），严禁凭猜测判 FIXED。
 - 若上一轮原本合格（PASS）的内容在新版中被删除或改错，必须在 items 中如实判 FAIL/PARTIAL，并在 other_changes 中重点警示。
+"""
+
+RED_FLAG_ADDON = r"""
+## 附加任务：红旗风险扫雷（Red-Flag Check，已开启）
+除常规标准条款逐条核查外，请额外通读全文主动扫描以下 3 类容易被漏掉的严重硬伤，并在 JSON 根对象中新增 "red_flags" 数组（不影响 summary 统计）：
+"red_flags": [
+  {
+    "category": "低标高宣/越界用途 | 参数前后矛盾 | 危险机翻/语义反转 三选一",
+    "severity": "HIGH | MEDIUM 二选一",
+    "location": "精确页码位置（如 第 3 页 / 第 18 页），方便工程师一键跳转红框核对",
+    "title": "简短风险标题（不超过 25 字）",
+    "detail": "具体冲突/越界/误译说明及潜在安全或合规风险",
+    "quote": "原文关键短句（保留原语言，供 PDF 原页红框定位）"
+  }
+]
+扫描重点：
+1. **低标高宣 / 越界用途**：如按家用 Class H 送检却宣称“commercial gym / 商业健身房”；普通城市车/童车宣称“jumping / downhill / stunt”。
+2. **参数前后矛盾**：同一份文档内不同页面写出的最大载重、扭矩、轮胎气压、电压容量、适用年龄、标准号或型号互相冲突。
+3. **危险机翻 / 语义反转**：如将“Do not overtighten（切勿过度拧紧）”误写为“Tighten firmly / tightly”，将“not suitable for”误翻为“suitable for”等安全隐患。
+如未发现明确红旗风险，返回空数组 "red_flags": []。严禁编造不存在的风险。
+"""
+
+PRODUCT_PROFILE_PROMPT = r"""你是一名轻工产品合规审核工程师。请根据提供的说明书封面、目录与前几页规格表文本，快速提取结构化产品配置画像，并给出建议标记为 N/A（不适用）的条款类别，帮助工程师在全量核查前 10 秒完成预剪裁。
+只输出一个 JSON 对象，不要输出解释文字或 Markdown 代码围栏：
+{
+  "profile": {
+    "category": "产品大类（如 自行车 / 电助力自行车 EPAC / 健身器材-划船机 / 儿童推车 / 未知）",
+    "frame_material": "车架/主体材质（如 铝合金 / 碳纤维 / 钢 / 未提及）",
+    "brake_type": "制动方式（如 液压碟刹 / 机械碟刹 / V刹 / 磁控阻力 / 未提及）",
+    "foldable": "是否折叠（是 / 否 / 未提及）",
+    "quick_release": "是否快拆结构（是 / 否 / 未提及）",
+    "is_epac": "是否电助力/带电池电机（是 / 否 / 未提及）",
+    "fitness_class": "使用等级（如 Class H 家用 / Class S 商用 / Category 1-5 / 未提及）",
+    "target_user": "适用人群/年龄/身高范围（如 成人 / 3-6岁儿童 / 未提及）",
+    "summary": "2 句以内的中文产品配置摘要"
+  },
+  "suggested_na_clauses": [
+    {
+      "category": "建议标为 N/A 的条款类别（如 '碳纤维部件保养要求'、'快拆夹紧说明'、'后避震调节说明'、'电池与充电器警示'）",
+      "reason": "基于上述配置为何不适用的简明中文理由"
+    }
+  ]
+}
+严禁臆测未在文本中出现的关键配置；不确定时填“未提及”。"""
+
+CONSISTENCY_AUDIT_PROMPT = r"""你是一名资深的轻工产品第三方实验室（SGS）合规审核专家。你的任务是对客户提交的多份产品载体文件（说明书、铭牌/警告标签、彩盒/外箱展开图、测试申请单/规格表）执行【跨载体“参数打架”一致性稽核】。
+
+请重点围绕以下 8 大必查维度（以及用户附加的自定义维度）逐一抽取各载体的原始参数并判断是否冲突：
+1. 型号/货号 (Model / Item No.)
+2. 最大载重/用户体重 (Max User Weight / Load)
+3. 电气与动力参数 (Motor Power / Voltage / Battery / Speed Limit，如 EPAC 250 W / 25 km/h)
+4. 适用年龄/身高/使用等级 (Age / Height / Class H vs S / Riding Category)
+5. 执行标准号与年份 (Standard & Year，如 EN ISO 20957-1:2024 / ISO 4210-2:2023)
+6. 制造商名称与地址 (Manufacturer)
+7. 进口商 / 欧代 / 英代信息 (Importer / EU GPSR Responsible Person / UKRP)
+8. 关键警告数值与组装扭矩 (Key Warning Values / Torque)
+
+判定规则：
+- CONFLICT（冲突）：两份及以上载体对同一参数给出了不一致的数值、单位换算后不等价、标准号/年份不同、型号拼写差异或公司名地址不一致。注意自动执行合理单位换算后再判等价（例如 100 kg ≈ 220 lb 或 220.46 lb 视为等价 MATCH；但 100 kg vs 250 lb 或 100 kg vs 120 kg 必须判 CONFLICT）。
+- PARTIAL（缺失/仅单方标明）：仅部分载体提供了该项信息，其他应标载体未提及（说明缺少哪个载体）。
+- MATCH（一致）：两份及以上载体均提供且内容/换算数值一致。
+- NA（均未提及）：所有上传载体均未涉及该维度。
+
+只输出一个 JSON 对象，不要输出解释文字或 Markdown 代码围栏：
+{
+  "summary": {
+    "overall_comment": "2-4句中文总结：明确点出最严重的冲突项及修改建议",
+    "conflict_count": 0,
+    "partial_count": 0,
+    "match_count": 0,
+    "na_count": 0
+  },
+  "rows": [
+    {
+      "dimension": "维度名称，如 最大载重/用户体重 (Max User Weight / Load)",
+      "status": "CONFLICT | PARTIAL | MATCH | NA 四选一",
+      "values": [
+        {
+          "role": "载体角色（如 manual / label / packaging / spec）",
+          "file_name": "对应文件名",
+          "value": "抽取到的核心参数值（未提及填 未提及）",
+          "quote": "原文摘录（保留原语言；未提及为空）",
+          "location": "位置或页码（如 P.3 / 标签底部）"
+        }
+      ],
+      "analysis": "中文比对说明（含单位换算过程、差异点与建议统一方式）"
+    }
+  ]
+}
 """
 
 SAMPLE_STANDARDS = [

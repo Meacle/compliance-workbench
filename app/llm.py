@@ -13,6 +13,7 @@ BATCH_STALL_TIMEOUT = 45.0  # 秒：单批连续无新数据超时阈值
 FIELDS = ("clause", "requirement_cn", "location", "manual_quote", "gap_analysis", "standard_text", "suggested_copy")
 LANG_FIELDS = ("location", "type", "original", "suggestion", "reason")
 RECTIFY_FIELDS = ("clause", "prev_status", "prev_gap", "new_location", "new_quote", "diff_analysis")
+RED_FLAG_FIELDS = ("category", "severity", "location", "title", "detail", "quote")
 
 
 class CheckAbortedError(Exception):
@@ -310,6 +311,15 @@ def _normalize(obj):
         others = [{"location": _s(x.get("location")), "description": _s(x.get("description"))}
                   for x in (rc.get("other_changes") or []) if isinstance(x, dict) and _s(x.get("description"))]
         out["recheck"] = {"overall_diff": _s(rc.get("overall_diff")), "rectifications": rects, "other_changes": others}
+    if isinstance(obj.get("red_flags"), list):
+        rfs = []
+        for rf in obj["red_flags"]:
+            if not isinstance(rf, dict) or not (_s(rf.get("title")) or _s(rf.get("detail"))):
+                continue
+            item = {k: _s(rf.get(k)) for k in RED_FLAG_FIELDS}
+            item["severity"] = "HIGH" if item["severity"].upper() in ("HIGH", "高", "严重") else "MEDIUM"
+            rfs.append(item)
+        out["red_flags"] = rfs
     return out
 
 
@@ -334,6 +344,112 @@ def extract_json(text: str):
     return None
 
 
+def extract_generic_json(text: str) -> dict | None:
+    """从模型输出中提取任意 JSON 对象（剥离 <think> 与围栏，兼容尾随逗号）。"""
+    if not text:
+        return None
+    t = re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
+    cands = [m.group(1) for m in re.finditer(r"```(?:json|JSON)?\s*(.*?)```", t, re.S)]
+    i, j = t.find("{"), t.rfind("}")
+    if i != -1 and j > i:
+        cands.append(t[i:j + 1])
+    cands.append(t)
+    for c in cands:
+        for s in (c, re.sub(r",\s*([}\]])", r"\1", c)):
+            try:
+                parsed = json.loads(s)
+            except Exception:
+                continue
+            if isinstance(parsed, dict):
+                return parsed
+    return None
+
+
+def normalize_consistency_status(s) -> str:
+    v = str(s or "").strip().upper()
+    if v in ("CONFLICT", "PARTIAL", "MATCH", "NA"):
+        return v
+    if any(k in v for k in ("CONFLICT", "冲突", "不一致", "打架")):
+        return "CONFLICT"
+    if any(k in v for k in ("PARTIAL", "缺失", "单方", "部分")):
+        return "PARTIAL"
+    if any(k in v for k in ("MATCH", "一致", "等价", "相符")):
+        return "MATCH"
+    return "NA"
+
+
+def normalize_consistency_result(obj: dict | None) -> dict | None:
+    if not isinstance(obj, dict) or not isinstance(obj.get("rows"), list):
+        return None
+    rows = []
+    for r in obj["rows"]:
+        if not isinstance(r, dict) or not _s(r.get("dimension")):
+            continue
+        vals = []
+        for v in (r.get("values") or []):
+            if not isinstance(v, dict):
+                continue
+            vals.append({
+                "role": _s(v.get("role")),
+                "file_name": _s(v.get("file_name")),
+                "value": _s(v.get("value")) or "未提及",
+                "quote": _s(v.get("quote")),
+                "location": _s(v.get("location")),
+            })
+        rows.append({
+            "dimension": _s(r.get("dimension")),
+            "status": normalize_consistency_status(r.get("status")),
+            "values": vals,
+            "analysis": _s(r.get("analysis")),
+        })
+    if not rows:
+        return None
+    counts = {
+        "conflict_count": sum(1 for x in rows if x["status"] == "CONFLICT"),
+        "partial_count": sum(1 for x in rows if x["status"] == "PARTIAL"),
+        "match_count": sum(1 for x in rows if x["status"] == "MATCH"),
+        "na_count": sum(1 for x in rows if x["status"] == "NA"),
+    }
+    summary_in = obj.get("summary") if isinstance(obj.get("summary"), dict) else {}
+    return {
+        "summary": {
+            "overall_comment": _s(summary_in.get("overall_comment") or summary_in.get("comment") or ""),
+            "total": len(rows),
+            **counts,
+        },
+        "rows": rows,
+    }
+
+
+def extract_evidence_pages(location: str) -> list[int]:
+    """从定位文本中提取证据物理页码（供增量复核判定是否波及已 PASS 条款）。"""
+    s = str(location or "")
+    if not s or "未找到" in s:
+        return []
+    found: set[int] = set()
+    for m in re.finditer(r"第\s*(\d{1,4})\s*(?:[-~–—至]\s*(\d{1,4})\s*)?页", s):
+        a = int(m.group(1))
+        if 1 <= a <= 2000:
+            found.add(a)
+        if m.group(2):
+            b = int(m.group(2))
+            if 1 <= b <= 2000 and abs(b - a) <= 20:
+                found.update(range(min(a, b), max(a, b) + 1))
+    for m in re.finditer(r"\[?\b[Pp]\.?\s*(\d{1,4})(?:\s*[-~–—]\s*[Pp]?\.?\s*(\d{1,4}))?\b\]?", s):
+        a = int(m.group(1))
+        if 1 <= a <= 2000:
+            found.add(a)
+        if m.group(2):
+            b = int(m.group(2))
+            if 1 <= b <= 2000 and abs(b - a) <= 20:
+                found.update(range(min(a, b), max(a, b) + 1))
+    for m in re.finditer(r"\b[Pp]age\s*\.?\s*(\d{1,4})\b", s):
+        a = int(m.group(1))
+        if 1 <= a <= 2000:
+            found.add(a)
+    return sorted(found)
+
+
 _STATUS_RANK = {"FAIL": 1, "NA": 2, "PARTIAL": 3, "PASS": 4}
 _RECTIFY_RANK = {"NOT_FIXED": 1, "PARTIALLY_FIXED": 2, "FIXED": 3}
 
@@ -342,7 +458,9 @@ def _clause_key(c: str) -> str:
     return re.sub(r"\s+", " ", (c or "").strip()).lower()
 
 
-def merge_batch_results(results: list[dict], spellcheck: bool = False, is_recheck: bool = False) -> dict | None:
+def merge_batch_results(
+    results: list[dict], spellcheck: bool = False, is_recheck: bool = False, red_flag_check: bool = False
+) -> dict | None:
     """将多个分批核查的结构化结果合并为单一结果（按条款取最优证据：PASS > PARTIAL > NA > FAIL）。"""
     valid = [r for r in results if isinstance(r, dict) and isinstance(r.get("items"), list)]
     if not valid:
@@ -353,6 +471,8 @@ def merge_batch_results(results: list[dict], spellcheck: bool = False, is_rechec
             out["language_issues"] = []
         if is_recheck and "recheck" not in out:
             out["recheck"] = {"overall_diff": "模型未返回结构化整改对比摘要，请查看下方全量条款对照。", "rectifications": [], "other_changes": []}
+        if red_flag_check and "red_flags" not in out:
+            out["red_flags"] = []
         return out
 
     merged_items: dict[str, dict] = {}
@@ -360,6 +480,8 @@ def merge_batch_results(results: list[dict], spellcheck: bool = False, is_rechec
     comments: list[str] = []
     lang_seen: set[tuple[str, str]] = set()
     lang_issues: list[dict] = []
+    rf_seen: set[tuple[str, str, str]] = set()
+    red_flags: list[dict] = []
     rect_map: dict[str, dict] = {}
     rect_order: list[str] = []
     other_changes: list[dict] = []
@@ -380,13 +502,13 @@ def merge_batch_results(results: list[dict], spellcheck: bool = False, is_rechec
                 r_prev = _STATUS_RANK.get(prev.get("status"), 0)
                 r_new = _STATUS_RANK.get(it.get("status"), 0)
                 if r_new > r_prev:
-                    # 保留标准原文（若新条目缺失）
                     cand = dict(it)
                     if not cand.get("standard_text") and prev.get("standard_text"):
                         cand["standard_text"] = prev["standard_text"]
+                    if cand.get("status") in ("FAIL", "PARTIAL") and not cand.get("suggested_copy") and prev.get("suggested_copy"):
+                        cand["suggested_copy"] = prev["suggested_copy"]
                     merged_items[key] = cand
                 elif r_new == r_prev and it.get("status") in ("PASS", "PARTIAL"):
-                    # 同等级且都有证据时合并位置信息
                     if it.get("location") and it["location"] not in (prev.get("location") or "") and it["location"] != "未找到":
                         prev["location"] = "；".join(filter(None, [prev.get("location"), it["location"]]))
                     if it.get("manual_quote") and len(it["manual_quote"]) > len(prev.get("manual_quote") or ""):
@@ -402,6 +524,12 @@ def merge_batch_results(results: list[dict], spellcheck: bool = False, is_rechec
             if lk not in lang_seen:
                 lang_seen.add(lk)
                 lang_issues.append(dict(li))
+
+        for rf in (res.get("red_flags") or []):
+            rk = (_s(rf.get("category")), _s(rf.get("location")), _s(rf.get("title")))
+            if rk not in rf_seen:
+                rf_seen.add(rk)
+                red_flags.append(dict(rf))
 
         rc = res.get("recheck")
         if isinstance(rc, dict):
@@ -433,6 +561,8 @@ def merge_batch_results(results: list[dict], spellcheck: bool = False, is_rechec
     }
     if spellcheck or lang_issues:
         out["language_issues"] = lang_issues
+    if red_flag_check or red_flags:
+        out["red_flags"] = red_flags
     if is_recheck or rect_order or other_changes or rc_diffs:
         out["recheck"] = {
             "overall_diff": " ".join(rc_diffs[:3]) or "已完成多批次整改复查对比，请查看下方逐条整改结果。",
