@@ -451,8 +451,8 @@
     <header class="h-[52px] bg-white border-b border-zinc-200/90 flex items-center px-6 gap-3 shrink-0">
       <h1 class="text-[15px] font-semibold tracking-tight text-zinc-900 flex-1 truncate">{{ viewTitle }}</h1>
 
-      <!-- 仅在需要触发核查/复查/稽核的视图展示模型切换器，避免纯查阅页顶栏喧宾夺主 -->
-      <div v-if="view === 'manual' || view === 'label' || view === 'orders' || view === 'consistency'" class="flex items-center gap-2 shrink-0">
+      <!-- 仅在需要触发核查/复查/稽核/审图的视图展示模型切换器，避免纯查阅页顶栏喧宾夺主 -->
+      <div v-if="view === 'manual' || view === 'label' || view === 'orders' || view === 'consistency' || view === 'visual'" class="flex items-center gap-2 shrink-0">
         <span class="text-xs text-zinc-400 whitespace-nowrap">接口</span>
         <div class="sel-wrap w-36 lg:w-44">
           <select class="inp !h-8 !py-0 !pl-2.5 text-xs" :value="activeCfg && activeCfg.id" @change="activate(+$event.target.value)">
@@ -754,7 +754,8 @@
         </section>
 
         <result-view v-if="cw.result" :rec="cw.result" @notify="toast" @updated="cw.result = $event"
-                     @open-order="openOrder" @open-pdf="openPdfPreview" @open-chat="openChatDrawer" @open-email="openEmailModal"></result-view>
+                     @open-order="openOrder" @open-pdf="openPdfPreview" @open-chat="openChatDrawer" @open-email="openEmailModal"
+                     @save-rule="openSaveRuleFromResult"></result-view>
       </div>
 
       <!-- ================= 单号管理 ================= -->
@@ -1056,7 +1057,7 @@
 
             <result-view v-if="activeRound" :rec="activeRound" :in-order="true" @notify="toast" @updated="onOrderRoundUpdated"
                          @open-pdf="openPdfPreview" @open-chat="openChatDrawer" @open-email="openEmailModal"
-                         @unlock-clause="onUnlockClause"></result-view>
+                         @unlock-clause="onUnlockClause" @save-rule="openSaveRuleFromResult"></result-view>
           </template>
         </template>
       </div>
@@ -1073,6 +1074,9 @@
             <input class="inp !pl-8 text-xs" v-model="stdQuery" placeholder="按标准号或备注搜索">
           </div>
           <div class="flex-1"></div>
+          <button class="btn btn-ghost text-xs" @click="openImp8001">
+            <ui-icon name="upload" cls="w-3.5 h-3.5"></ui-icon><span>导入 8001 快照</span>
+          </button>
           <button class="btn btn-primary text-xs" @click="editStd(null, stdTab)">
             <ui-icon name="plus" cls="w-3.5 h-3.5"></ui-icon><span>新增标准</span>
           </button>
@@ -1225,7 +1229,7 @@
           </div>
           <result-view :rec="histDetail" @notify="toast" @updated="histDetail = $event" @open-order="openOrder"
                        @open-pdf="openPdfPreview" @open-chat="openChatDrawer" @open-email="openEmailModal"
-                       @unlock-clause="onUnlockClause"></result-view>
+                       @unlock-clause="onUnlockClause" @save-rule="openSaveRuleFromResult"></result-view>
         </template>
       </div>
 
@@ -1470,6 +1474,269 @@
             </table>
           </div>
         </section>
+      </div>
+
+      <!-- ================= VLM 视觉专项审图 ================= -->
+      <div v-else-if="view === 'visual'" key="visual" class="max-w-[1440px] mx-auto space-y-5">
+        <div v-if="isDeepSeekTextOnly" class="rounded-lg border border-red-200 bg-red-50/70 p-4 flex items-start gap-2.5 text-xs text-red-800">
+          <ui-icon name="alert-triangle" cls="w-4 h-4 text-red-600 mt-0.5 shrink-0"></ui-icon>
+          <div class="leading-relaxed">
+            <div class="font-semibold">当前激活的是纯文本模型，无法运行 VLM 视觉审图</div>
+            <div>VLM 视觉审图需要多模态视觉模型，请先在顶栏切换支持视觉的模型（如通过 Magpie 路由的 Gemini / GPT-4o / Claude），或在【API 配置】中取消“纯文本/无视觉”开关。</div>
+          </div>
+        </div>
+
+        <div class="flex flex-col xl:flex-row gap-5 items-start">
+          <section class="panel flex-1 w-full p-5 space-y-4">
+            <div>
+              <h2 class="text-[13.5px] font-semibold text-zinc-900">高清铭牌 / 象形图 / 图解 PDF 上传</h2>
+              <p class="text-xs text-zinc-400 mt-0.5">支持上传铭牌/警告贴纸图片（JPG/PNG/WEBP）或指定 PDF 页码（默认 190 DPI · 长边 ≤ 2048px · 单次最多 8 页/张）</p>
+            </div>
+            <label class="dropzone block border border-dashed rounded-lg px-4 text-center cursor-pointer"
+                   :class="[visForm.files.length ? 'py-6' : 'py-10', visForm.dragging ? 'dropzone-active border-zinc-900 bg-zinc-100/70' : 'border-zinc-300 bg-zinc-50/50 hover:border-zinc-400']"
+                   @dragover.prevent="visForm.dragging = true" @dragleave.prevent="visForm.dragging = false" @drop.prevent="onVisDrop">
+              <input type="file" multiple class="hidden" accept=".pdf,.png,.jpg,.jpeg,.webp" @change="onVisPick">
+              <div class="dropzone-icon w-9 h-9 rounded-full bg-white border border-zinc-200 mx-auto mb-2 flex items-center justify-center text-zinc-600">
+                <ui-icon name="scan" cls="w-4 h-4"></ui-icon>
+              </div>
+              <div class="text-[13px] font-medium text-zinc-700">{{ visForm.uploading ? '正在读取文件…' : '拖拽铭牌照片或含图标/爆炸图 PDF 至此，或点击选择' }}</div>
+              <div class="text-xs text-zinc-400 mt-1">PDF 请在下方填写仅包含图解、爆炸图或安全图标的页码范围（≤ 8 页）</div>
+            </label>
+
+            <div v-if="visForm.files.length" class="border border-zinc-200 rounded-md divide-y divide-zinc-100">
+              <div v-for="(f, i) in visForm.files" :key="f.id" class="px-3 py-2.5 text-xs flex flex-wrap items-center gap-3">
+                <ui-icon :name="fileIcon(f.type)" cls="w-4 h-4 text-zinc-400"></ui-icon>
+                <div class="min-w-0 flex-1">
+                  <div class="truncate font-medium text-zinc-800">{{ f.name }}</div>
+                  <div class="text-zinc-400 num">{{ fileDesc(f) }} · {{ fmtSize(f.size) }}</div>
+                </div>
+                <template v-if="f.type === 'pdf'">
+                  <input class="inp !w-44 !py-1 text-xs font-mono" v-model="f.range" placeholder="页码，如 2, 4-6（≤8页）">
+                  <span class="text-xs num" :class="(rangeInfo(f).error || rangeInfo(f).count > 8) ? 'text-red-600' : 'text-zinc-500'">
+                    {{ rangeInfo(f).error || (rangeInfo(f).count + ' 页') }}
+                  </span>
+                </template>
+                <button type="button" class="text-zinc-400 hover:text-red-600 p-1" @click="visForm.files.splice(i, 1)">
+                  <ui-icon name="x" cls="w-3.5 h-3.5"></ui-icon>
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label class="text-xs font-medium text-zinc-700">待核对正文步骤 / 引用编号（可选）</label>
+              <textarea class="inp mt-1 text-xs font-mono leading-relaxed min-h-[72px]" v-model="visForm.reference_text"
+                        placeholder="粘贴正文步骤中引用的图号与零件编号（如：Step 3: Tighten bolt B on Fig. 2 to 8 Nm），用于精准抓出图文编号错漏"></textarea>
+            </div>
+          </section>
+
+          <section class="panel w-full xl:w-[376px] shrink-0 p-5 space-y-4">
+            <h2 class="text-[13.5px] font-semibold text-zinc-900">审图配置</h2>
+            <div>
+              <label class="text-xs font-medium text-zinc-600">单号（选填）</label>
+              <input class="inp mt-1 font-mono" v-model="visForm.order_no" placeholder="如 CZHL2611019425SP">
+            </div>
+            <div>
+              <label class="text-xs font-medium text-zinc-600">样品型号 / 项目名称</label>
+              <input class="inp mt-1" v-model="visForm.project" placeholder="如 EPAC 电动助力车 X20 铭牌">
+            </div>
+            <div class="space-y-2">
+              <div class="text-xs font-medium text-zinc-700">四大专项核查维度</div>
+              <label v-for="d in VISUAL_DIMS" :key="d.k"
+                     class="flex items-start gap-2.5 p-2.5 rounded-md border cursor-pointer transition-colors"
+                     :class="visForm.dimensions.includes(d.k) ? 'border-zinc-900 bg-zinc-50/80' : 'border-zinc-200 hover:border-zinc-300'">
+                <input type="checkbox" class="mt-0.5" :checked="visForm.dimensions.includes(d.k)" @change="toggleVisDim(d.k)">
+                <div class="text-xs min-w-0">
+                  <div class="font-medium text-zinc-900">{{ d.label }}</div>
+                  <div class="text-[11px] text-zinc-500 mt-0.5">{{ d.desc }}</div>
+                </div>
+              </label>
+            </div>
+            <div class="rounded-md bg-blue-50/70 border border-blue-200 p-2.5 text-[11px] text-blue-900 leading-relaxed">
+              ⚠️ 防幻觉物理尺寸红线：无标尺照片严禁估算毫米级尺寸；CE ≥ 5mm、字高 ≥ 2.4mm 等要求将自动标注为 <b>需人工实测</b>。
+            </div>
+            <button class="btn btn-primary w-full !py-2.5 text-[13.5px]" :disabled="visForm.loading || isDeepSeekTextOnly" @click="runVisualAudit">
+              <span v-if="visForm.loading" class="w-3.5 h-3.5 border-[1.5px] border-white/30 border-t-white rounded-full animate-spin"></span>
+              <span>{{ visForm.loading ? 'VLM 高清审图中…' : '开始 VLM 视觉审图' }}</span>
+            </button>
+            <div v-if="visForm.error" class="rounded-md bg-red-50 border border-red-200 p-2.5 text-xs text-red-700 leading-relaxed">{{ visForm.error }}</div>
+          </section>
+        </div>
+
+        <!-- 视觉审图结果卡片 -->
+        <section v-if="visForm.result" class="panel p-5 space-y-4 reveal-in">
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <div class="flex items-center gap-2">
+                <h3 class="text-[15px] font-semibold text-zinc-950">VLM 专项视觉审图结果</h3>
+                <span v-if="visForm.result.order_no" class="badge bg-zinc-100 text-zinc-800 border-zinc-200 font-mono">{{ visForm.result.order_no }}</span>
+              </div>
+              <div class="text-xs text-zinc-500 mt-1 num">{{ visForm.result.project || '未填型号' }} · <span class="font-mono">{{ visForm.result.model }}</span> · {{ visForm.result.created_at }}</div>
+            </div>
+            <div class="flex items-center gap-2">
+              <button class="btn btn-ghost text-xs" @click="copyVisMarkdown">
+                <ui-icon name="copy" cls="w-3.5 h-3.5"></ui-icon><span>复制 Markdown</span>
+              </button>
+              <a class="btn btn-primary text-xs" :href="'/api/visual/audits/' + visForm.result.id + '/export'">
+                <ui-icon name="download" cls="w-3.5 h-3.5"></ui-icon><span>导出 Word 报告</span>
+              </a>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-5 border border-zinc-200 rounded-lg overflow-hidden divide-x divide-zinc-200 bg-white text-left">
+            <div class="py-2.5 px-4"><div class="text-xs text-zinc-500">总发现项</div><div class="text-xl font-semibold num text-zinc-900">{{ visCounts.total }}</div></div>
+            <div class="py-2.5 px-4"><div class="text-xs text-zinc-500">符合</div><div class="text-xl font-semibold num" :class="visCounts.pass ? 'text-emerald-700' : 'text-zinc-400'">{{ visCounts.pass }}</div></div>
+            <div class="py-2.5 px-4"><div class="text-xs text-zinc-500">缺失/不符</div><div class="text-xl font-semibold num" :class="visCounts.fail ? 'text-red-700' : 'text-zinc-400'">{{ visCounts.fail }}</div></div>
+            <div class="py-2.5 px-4"><div class="text-xs text-zinc-500">风险提示</div><div class="text-xl font-semibold num" :class="visCounts.warning ? 'text-amber-700' : 'text-zinc-400'">{{ visCounts.warning }}</div></div>
+            <div class="py-2.5 px-4"><div class="text-xs text-zinc-500">需人工实测</div><div class="text-xl font-semibold num" :class="visCounts.manual ? 'text-blue-700' : 'text-zinc-400'">{{ visCounts.manual }}</div></div>
+          </div>
+
+          <div v-if="visForm.result.result && visForm.result.result.summary && visForm.result.result.summary.overall_comment"
+               class="border-l-2 border-zinc-900 bg-zinc-50/80 px-3.5 py-2.5 text-[13px] text-zinc-700 leading-relaxed">
+            <span class="font-semibold text-zinc-900">审图总结：</span>{{ visForm.result.result.summary.overall_comment }}
+          </div>
+
+          <div v-if="visGrouped.length" class="space-y-4">
+            <div v-for="grp in visGrouped" :key="grp.k" class="space-y-2">
+              <h4 class="text-xs font-semibold text-zinc-700 flex items-center gap-2">
+                <span>{{ grp.label }}</span>
+                <span class="text-zinc-400 font-normal num">{{ grp.items.length }} 项</span>
+              </h4>
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div v-for="(f, fi) in grp.items" :key="fi" class="rounded-lg border p-3.5 bg-white space-y-1.5 text-xs"
+                     :class="f.status === 'FAIL' ? 'border-l-[3px] border-l-red-600 border-red-200'
+                            : f.status === 'WARNING' ? 'border-l-[3px] border-l-amber-500 border-amber-200'
+                            : f.status === 'MANUAL_VERIFY' ? 'border-l-[3px] border-l-blue-600 border-blue-200'
+                            : 'border-l-[3px] border-l-emerald-600 border-zinc-200'">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span class="badge" :class="(VISUAL_STATUS[f.status] || VISUAL_STATUS.WARNING).cls">
+                      <span class="w-1.5 h-1.5 rounded-full" :class="(VISUAL_STATUS[f.status] || VISUAL_STATUS.WARNING).dot"></span>
+                      {{ (VISUAL_STATUS[f.status] || VISUAL_STATUS.WARNING).label }}
+                    </span>
+                    <span class="font-semibold text-zinc-900">{{ f.item }}</span>
+                    <span v-if="f.location" class="font-mono text-[11px] text-zinc-400">{{ f.location }}</span>
+                  </div>
+                  <div class="text-zinc-700 leading-relaxed whitespace-pre-wrap">{{ f.detail }}</div>
+                  <div v-if="f.physical_size_note" class="rounded bg-blue-50/70 border border-blue-200 px-2 py-1 text-[11px] text-blue-900 font-medium">{{ f.physical_size_note }}</div>
+                  <div v-if="f.suggestion" class="text-[11px] text-zinc-500">建议：{{ f.suggestion }}</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 历史视觉审图记录 -->
+        <section class="panel overflow-hidden">
+          <div class="p-4 border-b border-zinc-200/80 flex flex-wrap items-center gap-2.5">
+            <h3 class="text-[13.5px] font-semibold text-zinc-900">历史视觉审图记录</h3>
+            <div class="flex-1"></div>
+            <input class="inp !w-64 !py-1 text-xs" v-model="visQuery" placeholder="搜索单号、型号或文件名" @keyup.enter="loadVisAudits">
+            <button class="btn btn-ghost !py-1 !px-2.5 text-xs" @click="loadVisAudits">搜索</button>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-[13px] min-w-[740px]">
+              <thead class="bg-zinc-50 border-b border-zinc-200 text-xs text-zinc-500 font-medium"><tr>
+                <th class="py-2 px-4 text-left w-40">时间</th>
+                <th class="py-2 px-3 text-left w-36">单号</th>
+                <th class="py-2 px-3 text-left">样品 / 文件</th>
+                <th class="py-2 px-3 text-right w-20">缺失</th>
+                <th class="py-2 px-3 text-right w-20">风险</th>
+                <th class="py-2 px-3 text-right w-24">需实测</th>
+                <th class="py-2 px-4 text-right w-40">操作</th>
+              </tr></thead>
+              <tbody class="divide-y divide-zinc-100">
+                <tr v-for="a in visAudits" :key="a.id" class="hover:bg-zinc-50/70">
+                  <td class="py-2 px-4 text-xs text-zinc-500 num">{{ a.created_at }}</td>
+                  <td class="py-2 px-3 font-mono text-xs">{{ a.order_no || '-' }}</td>
+                  <td class="py-2 px-3 text-xs">
+                    <div class="text-zinc-900 font-medium">{{ a.project || '-' }}</div>
+                    <div class="text-zinc-400">{{ (a.files || []).map(x => x.name).join('、') }}</div>
+                  </td>
+                  <td class="py-2 px-3 text-right num font-semibold" :class="a.fail_count ? 'text-red-700' : 'text-zinc-300'">{{ a.fail_count }}</td>
+                  <td class="py-2 px-3 text-right num font-semibold" :class="a.warning_count ? 'text-amber-700' : 'text-zinc-300'">{{ a.warning_count }}</td>
+                  <td class="py-2 px-3 text-right num font-semibold" :class="a.manual_verify_count ? 'text-blue-700' : 'text-zinc-300'">{{ a.manual_verify_count }}</td>
+                  <td class="py-2 px-4 text-right space-x-1 whitespace-nowrap">
+                    <button class="btn btn-ghost !py-1 !px-2 text-xs" @click="openVisAudit(a)">查看</button>
+                    <a class="btn btn-ghost !py-1 !px-2 text-xs" :href="'/api/visual/audits/' + a.id + '/export'">Word</a>
+                    <button class="btn btn-danger !py-1 !px-2 text-xs" @click="delVisAudit(a)">删除</button>
+                  </td>
+                </tr>
+                <tr v-if="!visAudits.length"><td colspan="7" class="py-10 text-center text-xs text-zinc-400">暂无 VLM 视觉审图记录</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+
+      <!-- ================= 判标先例库（Few-Shot 记忆库） ================= -->
+      <div v-else-if="view === 'feedback'" key="feedback" class="max-w-[1440px] mx-auto space-y-4">
+        <div class="panel overflow-hidden">
+          <div class="p-4 border-b border-zinc-200/80 flex flex-wrap items-center gap-2.5">
+            <input class="inp !w-60 !py-1.5 text-xs" v-model="fbQuery" placeholder="搜索标准、条款或先例内容" @keyup.enter="loadFbRules">
+            <input class="inp !w-44 !py-1.5 text-xs font-mono" v-model="fbStdFilter" placeholder="按标准筛选" @keyup.enter="loadFbRules">
+            <div class="sel-wrap w-36">
+              <select class="inp !py-1.5 text-xs" v-model="fbCatFilter" @change="loadFbRules">
+                <option value="">全部类别</option>
+                <option value="all">通用（all）</option>
+                <option value="manual">说明书</option>
+                <option value="label">标签</option>
+              </select>
+              <ui-icon name="chevron-down" cls="sel-caret w-3.5 h-3.5 text-zinc-400"></ui-icon>
+            </div>
+            <button class="btn btn-ghost text-xs" @click="loadFbRules">筛选</button>
+            <div class="flex-1"></div>
+            <a class="btn btn-ghost text-xs" href="/api/feedback-rules/export">
+              <ui-icon name="download" cls="w-3.5 h-3.5"></ui-icon><span>导出 JSON</span>
+            </a>
+            <label class="btn btn-ghost text-xs cursor-pointer">
+              <input type="file" class="hidden" accept=".json" @change="importFbRulesJson">
+              <ui-icon name="upload" cls="w-3.5 h-3.5"></ui-icon><span>导入 JSON</span>
+            </label>
+            <button class="btn btn-primary text-xs" @click="openFbModal(null)">
+              <ui-icon name="plus" cls="w-3.5 h-3.5"></ui-icon><span>新增先例</span>
+            </button>
+          </div>
+          <div class="px-4 py-2 bg-zinc-50/70 border-b border-zinc-200/70 text-[11px] text-zinc-500">
+            核查时仅匹配当前标准（及通用 <code class="font-mono">*</code>）且已启用的先例，按相关度与命中次数排序，单次最多注入 12 条，杜绝跨标准污染与上下文膨胀。
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-[13px] min-w-[880px]">
+              <thead class="bg-zinc-50 border-b border-zinc-200 text-xs text-zinc-500 font-medium"><tr>
+                <th class="py-2.5 px-4 text-left w-44">标准 / 类别</th>
+                <th class="py-2.5 px-3 text-left w-32">条款 / 倾向</th>
+                <th class="py-2.5 px-3 text-left w-56">AI 常见误判</th>
+                <th class="py-2.5 px-3 text-left">实验室判标尺度</th>
+                <th class="py-2.5 px-3 text-center w-20">命中</th>
+                <th class="py-2.5 px-3 text-center w-20">状态</th>
+                <th class="py-2.5 px-4 text-right w-36">操作</th>
+              </tr></thead>
+              <tbody class="divide-y divide-zinc-100">
+                <tr v-for="r in fbRules" :key="r.id" class="align-top hover:bg-zinc-50/70" :class="r.enabled ? '' : 'opacity-60'">
+                  <td class="py-2.5 px-4 text-xs">
+                    <div class="font-mono font-medium text-zinc-900">{{ r.standard_name }}</div>
+                    <div class="text-zinc-400 mt-0.5">{{ r.category === 'manual' ? '说明书' : (r.category === 'label' ? '标签' : '全部') }}</div>
+                  </td>
+                  <td class="py-2.5 px-3 text-xs">
+                    <div class="font-mono text-zinc-800">{{ r.clause_pattern || '通用' }}</div>
+                    <span class="badge mt-1 bg-zinc-100 text-zinc-700 border-zinc-200 text-[10px]">{{ r.expected_tendency }}</span>
+                  </td>
+                  <td class="py-2.5 px-3 text-xs text-zinc-500 leading-relaxed">{{ r.ai_misjudgment || '-' }}</td>
+                  <td class="py-2.5 px-3 text-xs text-zinc-900 leading-relaxed">{{ r.lab_rule }}</td>
+                  <td class="py-2.5 px-3 text-center text-xs font-mono text-zinc-600 num">{{ r.hit_count }}</td>
+                  <td class="py-2.5 px-3 text-center">
+                    <button type="button" class="badge cursor-pointer"
+                            :class="r.enabled ? 'bg-emerald-50 text-emerald-800 border-emerald-200 dark-badge-pass' : 'bg-zinc-100 text-zinc-500 border-zinc-200 dark-badge-na'"
+                            @click="toggleFbRule(r)">{{ r.enabled ? '启用' : '暂停' }}</button>
+                  </td>
+                  <td class="py-2.5 px-4 text-right space-x-1 whitespace-nowrap">
+                    <button class="btn btn-ghost !px-2 !py-1 text-xs" @click="openFbModal(r)">编辑</button>
+                    <button class="btn btn-danger !px-2 !py-1 text-xs" @click="delFbRule(r)">删除</button>
+                  </td>
+                </tr>
+                <tr v-if="!fbRules.length"><td colspan="7" class="py-12 text-center text-xs text-zinc-400">暂无判标先例，可在核查结果页点击“存为先例”一键沉淀，或点击右上角新增</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
       </div>
       </transition>
     </main>
@@ -1793,6 +2060,177 @@
   </div>
   </transition>
 
+  <!-- 8001 标准库快照两步式导入弹窗 -->
+  <transition name="modal">
+  <div v-if="imp8001.open" class="fixed inset-0 bg-zinc-950/35 backdrop-blur-[1px] z-50 flex items-center justify-center p-5" @click.self="imp8001.open = false">
+    <div class="modal-card bg-white rounded-xl shadow-xl border border-zinc-200 w-full max-w-4xl max-h-[88vh] flex flex-col overflow-hidden">
+      <div class="px-5 py-3.5 border-b border-zinc-200 flex items-center justify-between gap-3">
+        <div>
+          <h3 class="text-sm font-semibold text-zinc-900">导入 8001 标准库快照（生成 8000 检查清单）</h3>
+          <p class="text-[11px] text-zinc-400 mt-0.5">支持上传 8001 导出的 .zip 快照包（仅安全解析 manifest.json，防 Zip-Slip）或 .json 清单；自动预勾选说明书/标签类条款</p>
+        </div>
+        <button class="text-zinc-400 hover:text-zinc-700 p-1 rounded" @click="imp8001.open = false"><ui-icon name="x" cls="w-4 h-4"></ui-icon></button>
+      </div>
+      <div class="p-5 overflow-auto flex-1 space-y-4 text-xs">
+        <div class="flex flex-wrap items-center gap-3">
+          <label class="btn btn-primary cursor-pointer text-xs">
+            <input type="file" class="hidden" accept=".zip,.json" @change="onImp8001FilePick">
+            <ui-icon name="upload" cls="w-3.5 h-3.5"></ui-icon>
+            <span>{{ imp8001.uploading ? '解析快照中…' : (imp8001.documents.length ? '重新选择快照文件' : '选择 8001 .zip / .json 快照') }}</span>
+          </label>
+          <span v-if="imp8001.sourceFormat" class="badge bg-zinc-100 text-zinc-600 border-zinc-200 font-mono">来源：{{ imp8001.sourceFormat.toUpperCase() }}</span>
+          <span v-if="imp8001Doc" class="text-zinc-500 num">已勾选 <b class="text-zinc-900">{{ imp8001.selectedKeys.length }}</b> / {{ imp8001Doc.total_clauses }} 条</span>
+        </div>
+        <div v-if="imp8001.error" class="rounded-md bg-red-50 border border-red-200 px-3 py-2 text-red-700">{{ imp8001.error }}</div>
+
+        <template v-if="imp8001.documents.length">
+          <!-- 第 1 步：选择标准文档 -->
+          <div class="space-y-2">
+            <div class="font-medium text-zinc-800">第 1 步：选择快照内的目标标准</div>
+            <div class="flex flex-wrap gap-2">
+              <button v-for="d in imp8001.documents" :key="d.doc_key" type="button"
+                      @click="selectImp8001Doc(d.doc_key)"
+                      class="px-3 py-2 rounded-lg border text-left transition-colors"
+                      :class="imp8001.activeDocKey === d.doc_key ? 'bg-zinc-900 text-white border-zinc-900' : 'bg-zinc-50 text-zinc-800 border-zinc-200 hover:border-zinc-400'">
+                <div class="font-mono font-medium">{{ d.display_name }} <span v-if="d.is_default" class="ml-1 text-[10px] px-1.5 py-0.5 rounded bg-amber-400 text-zinc-950">默认最新</span></div>
+                <div class="text-[11px] opacity-75 num mt-0.5">总条款 {{ d.total_clauses }} · 智能预勾 {{ d.auto_selected_count }}</div>
+              </button>
+            </div>
+          </div>
+
+          <!-- 条款过滤与勾选 -->
+          <div v-if="imp8001Doc" class="space-y-2.5">
+            <div class="flex flex-wrap items-center gap-2">
+              <input class="inp !w-64 !py-1 text-xs" v-model="imp8001.clauseQuery" placeholder="搜索条款号、标题或正文关键词">
+              <button type="button" class="btn btn-ghost !py-1 !px-2 text-[11px]" @click="imp8001SelectAuto">仅预勾说明书/标签类</button>
+              <button type="button" class="btn btn-ghost !py-1 !px-2 text-[11px]" @click="imp8001SelectAll">全选</button>
+              <button type="button" class="btn btn-ghost !py-1 !px-2 text-[11px]" @click="imp8001ClearSel">清空</button>
+            </div>
+            <div class="border border-zinc-200 rounded-lg divide-y divide-zinc-100 max-h-60 overflow-auto">
+              <label v-for="c in imp8001FilteredClauses" :key="c.clause_key"
+                     class="flex items-start gap-2.5 px-3 py-2 cursor-pointer hover:bg-zinc-50/70">
+                <input type="checkbox" class="mt-0.5" :checked="imp8001.selectedKeys.includes(c.clause_key)" @change="toggleImp8001Clause(c.clause_key)">
+                <div class="min-w-0 flex-1 space-y-0.5">
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <span class="font-mono font-semibold text-zinc-900">{{ c.clause_no || '-' }}</span>
+                    <span class="font-medium text-zinc-800">{{ c.title }}</span>
+                    <span v-if="c.auto_selected" class="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px]">说明书/标签匹配</span>
+                    <span v-if="c.notes && c.notes.length" class="px-1.5 py-0.5 rounded bg-blue-50/70 border border-blue-200 text-blue-800 text-[10px]">含 {{ c.notes.length }} 条批注</span>
+                  </div>
+                  <div class="text-[11px] text-zinc-500 line-clamp-2 font-mono">{{ c.content }}</div>
+                </div>
+              </label>
+              <div v-if="!imp8001FilteredClauses.length" class="py-8 text-center text-zinc-400">没有匹配的条款</div>
+            </div>
+          </div>
+
+          <!-- 第 2 步：落库设置 -->
+          <div v-if="imp8001Doc" class="rounded-lg border border-zinc-200 bg-zinc-50/50 p-3.5 space-y-3">
+            <div class="font-medium text-zinc-800">第 2 步：导入到 8000 标准库</div>
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div>
+                <label class="text-[11px] text-zinc-500">目标类别</label>
+                <div class="seg-wrap w-full grid grid-cols-2 mt-1">
+                  <button type="button" class="seg-btn" :class="imp8001.category === 'manual' ? 'seg-btn-on' : 'seg-btn-off'" @click="imp8001.category = 'manual'">说明书标准</button>
+                  <button type="button" class="seg-btn" :class="imp8001.category === 'label' ? 'seg-btn-on' : 'seg-btn-off'" @click="imp8001.category = 'label'">标签标准</button>
+                </div>
+              </div>
+              <div>
+                <label class="text-[11px] text-zinc-500">目标标准名称 / 编号</label>
+                <input class="inp mt-1 font-mono text-xs" v-model="imp8001.code" placeholder="如 ISO 4210-2:2023">
+              </div>
+              <div>
+                <label class="text-[11px] text-zinc-500">导入方式</label>
+                <div class="seg-wrap w-full grid grid-cols-2 mt-1">
+                  <button type="button" class="seg-btn" :class="imp8001.mode === 'new' ? 'seg-btn-on' : 'seg-btn-off'" @click="imp8001.mode = 'new'">新建清单</button>
+                  <button type="button" class="seg-btn" :class="imp8001.mode === 'overwrite' ? 'seg-btn-on' : 'seg-btn-off'" @click="imp8001.mode = 'overwrite'">覆盖同名</button>
+                </div>
+              </div>
+            </div>
+            <label class="flex items-center gap-2 text-zinc-700 cursor-pointer select-none">
+              <input type="checkbox" v-model="imp8001.includeNotes">
+              <span>同步附带 8001 实验室批注（<code class="font-mono">clause_notes</code>）作为审核参考</span>
+            </label>
+          </div>
+        </template>
+      </div>
+      <div class="px-5 py-3 border-t border-zinc-200 bg-zinc-50 flex items-center justify-end gap-2">
+        <button class="btn btn-ghost text-xs" @click="imp8001.open = false">取消</button>
+        <button class="btn btn-primary text-xs" :disabled="!imp8001Doc || !imp8001.selectedKeys.length || imp8001.committing" @click="commitImp8001">
+          {{ imp8001.committing ? '正在写入…' : `确认导入所选条款（${imp8001.selectedKeys.length} 条）` }}
+        </button>
+      </div>
+    </div>
+  </div>
+  </transition>
+
+  <!-- 判标先例新增/编辑弹窗 -->
+  <transition name="modal">
+  <div v-if="fbModal" class="fixed inset-0 bg-zinc-950/35 backdrop-blur-[1px] z-50 flex items-center justify-center p-5" @click.self="fbModal = null">
+    <div class="modal-card bg-white rounded-xl shadow-xl border border-zinc-200 w-full max-w-xl overflow-hidden">
+      <div class="px-5 py-3.5 border-b border-zinc-200 flex items-center justify-between">
+        <h3 class="text-sm font-semibold text-zinc-900">{{ fbModal.id ? '编辑判标先例' : '存为实验室判标先例' }}</h3>
+        <button class="text-zinc-400 hover:text-zinc-700 p-1 rounded" @click="fbModal = null"><ui-icon name="x" cls="w-4 h-4"></ui-icon></button>
+      </div>
+      <div class="p-5 space-y-3 text-xs">
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="text-[11px] font-medium text-zinc-600">绑定标准名（填 * 表示通用）</label>
+            <input class="inp mt-1 font-mono text-xs" v-model="fbModal.standard_name" placeholder="如 ISO 4210-2 或 *">
+          </div>
+          <div>
+            <label class="text-[11px] font-medium text-zinc-600">适用类别</label>
+            <div class="sel-wrap mt-1">
+              <select class="inp text-xs" v-model="fbModal.category">
+                <option value="all">全部（说明书 + 标签）</option>
+                <option value="manual">仅说明书</option>
+                <option value="label">仅标签</option>
+              </select>
+              <ui-icon name="chevron-down" cls="sel-caret w-3.5 h-3.5 text-zinc-400"></ui-icon>
+            </div>
+          </div>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="text-[11px] font-medium text-zinc-600">条款号或关键词</label>
+            <input class="inp mt-1 font-mono text-xs" v-model="fbModal.clause_pattern" placeholder="如 5.7 或 CE Marking">
+          </div>
+          <div>
+            <label class="text-[11px] font-medium text-zinc-600">期望判定倾向</label>
+            <div class="sel-wrap mt-1">
+              <select class="inp text-xs" v-model="fbModal.expected_tendency">
+                <option value="GUIDANCE">仅作尺度指导</option>
+                <option value="PASS">倾向 PASS（符合）</option>
+                <option value="FAIL">倾向 FAIL（不符合）</option>
+                <option value="PARTIAL">倾向 PARTIAL（不完整）</option>
+                <option value="NA">倾向 NA（不适用）</option>
+              </select>
+              <ui-icon name="chevron-down" cls="sel-caret w-3.5 h-3.5 text-zinc-400"></ui-icon>
+            </div>
+          </div>
+        </div>
+        <div>
+          <label class="text-[11px] font-medium text-zinc-600">AI 常见误判行为简述（选填）</label>
+          <input class="inp mt-1 text-xs" v-model="fbModal.ai_misjudgment" placeholder="如：要求必须逐字照搬警告语句，导致等同表述被误报 FAIL">
+        </div>
+        <div>
+          <label class="text-[11px] font-medium text-zinc-700">实验室确认的正确判标尺度与理由 <span class="text-red-600">*</span></label>
+          <textarea class="inp mt-1 text-xs leading-relaxed min-h-[84px]" v-model="fbModal.lab_rule"
+                    placeholder="如：CPSC 16 CFR 1512 允许等同含义表述，无需逐字照抄，语义覆盖全部要素即判 PASS。"></textarea>
+        </div>
+        <label class="flex items-center gap-2 text-zinc-700 cursor-pointer select-none">
+          <input type="checkbox" v-model="fbModal.enabled">
+          <span>立即启用（后续核查匹配到同类标准时自动注入参考，单次最多 12 条）</span>
+        </label>
+      </div>
+      <div class="px-5 py-3 border-t border-zinc-200 bg-zinc-50 flex items-center justify-end gap-2">
+        <button class="btn btn-ghost text-xs" @click="fbModal = null">取消</button>
+        <button class="btn btn-primary text-xs" @click="saveFbRule">保存先例</button>
+      </div>
+    </div>
+  </div>
+  </transition>
+
   <!-- 通知提示（自动消失 + 进度条） -->
   <transition-group name="toast" tag="div" class="fixed top-16 right-4 z-[60] space-y-2 w-80 pointer-events-none">
     <div v-for="t in toasts" :key="t.id" @click="dismissToast(t.id)" title="点击关闭"
@@ -1817,6 +2255,10 @@
           <h2 class="text-[15px] font-semibold text-zinc-950">核查结果</h2>
           <span v-if="rec.order_no" class="badge bg-zinc-100 text-zinc-800 border-zinc-200 font-mono">
             {{ rec.order_no }} · 第 {{ rec.round || 1 }} 轮（{{ rec.parent_id ? '复查' : '初查' }}）
+          </span>
+          <span v-if="feedbackCount > 0" class="badge bg-blue-50/70 text-blue-800 border-blue-200">
+            <ui-icon name="lightbulb" cls="w-3 h-3"></ui-icon>
+            <span>已参考 {{ feedbackCount }} 条实验室判标先例</span>
           </span>
           <button v-if="rec.order_no && !inOrder" class="btn btn-ghost !py-0.5 !px-2 text-xs" @click="$emit('openOrder', rec.order_no, rec.category)">进入单号管理</button>
         </div>
@@ -2060,6 +2502,13 @@
                   <ui-icon name="chevron-down" cls="sel-caret w-3.5 h-3.5 opacity-60"></ui-icon>
                 </div>
                 <div v-if="x._st !== x.status" class="text-[11px] text-blue-700 mt-1">已人工调整</div>
+                <button type="button"
+                        class="mt-1 inline-flex items-center gap-0.5 text-[11px] text-zinc-500 hover:text-zinc-900 underline underline-offset-2"
+                        @click="$emit('saveRule', { rec, item: x, manualStatus: x._st })"
+                        title="存为实验室判标先例，供同类标准核查自动参考">
+                  <ui-icon name="lightbulb" cls="w-3 h-3"></ui-icon>
+                  <span>存为先例</span>
+                </button>
               </td>
             </tr>
             <tr v-if="!shown.length"><td colspan="9" class="py-10 text-center text-xs text-zinc-400">该筛选条件下没有条款</td></tr>
@@ -2185,6 +2634,6 @@
   </section>
 </script>
 
-<script src="/static/app.js?v=12"></script>
+<script src="/static/app.js?v=13"></script>
 </body>
 </html>

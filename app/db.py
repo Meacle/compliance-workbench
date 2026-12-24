@@ -47,6 +47,26 @@ CREATE TABLE IF NOT EXISTS consistency_audits(
   result TEXT, raw TEXT DEFAULT '', reasoning TEXT DEFAULT '',
   conflict_count INTEGER DEFAULT 0, partial_count INTEGER DEFAULT 0, match_count INTEGER DEFAULT 0,
   duration REAL DEFAULT 0, created_at TEXT);
+CREATE TABLE IF NOT EXISTS visual_audits(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, order_no TEXT DEFAULT '', project TEXT DEFAULT '',
+  files TEXT DEFAULT '[]', dimensions TEXT DEFAULT '[]', reference_text TEXT DEFAULT '',
+  model TEXT DEFAULT '', config_name TEXT DEFAULT '',
+  result TEXT, raw TEXT DEFAULT '', reasoning TEXT DEFAULT '',
+  pass_count INTEGER DEFAULT 0, fail_count INTEGER DEFAULT 0,
+  warning_count INTEGER DEFAULT 0, manual_verify_count INTEGER DEFAULT 0,
+  duration REAL DEFAULT 0, created_at TEXT);
+CREATE TABLE IF NOT EXISTS feedback_rules(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  standard_name TEXT NOT NULL DEFAULT '*',
+  category TEXT NOT NULL DEFAULT 'all',
+  clause_pattern TEXT DEFAULT '',
+  ai_misjudgment TEXT DEFAULT '',
+  lab_rule TEXT NOT NULL,
+  expected_tendency TEXT DEFAULT 'GUIDANCE',
+  enabled INTEGER DEFAULT 1,
+  hit_count INTEGER DEFAULT 0,
+  created_at TEXT, updated_at TEXT);
+CREATE INDEX IF NOT EXISTS idx_feedback_rules_cat ON feedback_rules(enabled, category);
 """
 
 
@@ -170,3 +190,40 @@ def add_chat_message(history_id: int, role: str, content: str, reasoning: str = 
 
 def clear_chat_messages(history_id: int):
     execute("DELETE FROM chat_messages WHERE history_id=?", (history_id,))
+
+
+def match_feedback_rules(standard_name: str, category: str, max_rules: int = 12) -> list[dict]:
+    """按标准名与核查类别精准检索启用的人工纠偏先例（含通用 '*' 规则），严格限额防膨胀。"""
+    rows = query(
+        "SELECT * FROM feedback_rules WHERE enabled=1 AND (category='all' OR category=?) ORDER BY id DESC",
+        (category,),
+    )
+    target = (standard_name or "").strip().lower()
+    scored = []
+    for r in rows:
+        rs = (r.get("standard_name") or "").strip().lower()
+        if not rs or rs == "*":
+            prio = 0
+        elif rs == target:
+            prio = 2
+        elif target and (rs in target or target in rs):
+            prio = 1
+        else:
+            continue
+        scored.append((prio, int(r.get("hit_count") or 0), r.get("updated_at") or "", int(r.get("id") or 0), r))
+    scored.sort(key=lambda t: (t[0], t[1], t[2], t[3]), reverse=True)
+    return [t[4] for t in scored[:max_rules]]
+
+
+def increment_feedback_hits(rule_ids: list[int]):
+    ids = [int(i) for i in (rule_ids or []) if i]
+    if not ids:
+        return
+    c = connect()
+    try:
+        placeholders = ",".join("?" for _ in ids)
+        c.execute(f"UPDATE feedback_rules SET hit_count=COALESCE(hit_count,0)+1 WHERE id IN ({placeholders})", ids)
+        c.commit()
+    finally:
+        c.close()
+

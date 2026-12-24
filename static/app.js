@@ -44,6 +44,8 @@ const ICONS = {
   'flag': '<path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" y1="22" x2="4" y2="15"/>',
   'crosshair': '<circle cx="12" cy="12" r="10"/><line x1="22" y1="12" x2="18" y2="12"/><line x1="6" y1="12" x2="2" y2="12"/><line x1="12" y1="6" x2="12" y2="2"/><line x1="12" y1="22" x2="12" y2="18"/>',
   'shield-alert': '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>',
+  'scan': '<path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><line x1="7" y1="12" x2="17" y2="12"/>',
+  'lightbulb': '<path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/>',
 };
 
 const UiIcon = {
@@ -592,7 +594,7 @@ function buildBilingualEmail(rec, items, includePartial = true) {
 const ResultView = {
   template: '#tpl-result',
   props: ['rec', 'inOrder'],
-  emits: ['notify', 'updated', 'openOrder', 'openPdf', 'openChat', 'openEmail', 'unlockClause'],
+  emits: ['notify', 'updated', 'openOrder', 'openPdf', 'openChat', 'openEmail', 'unlockClause', 'saveRule'],
   setup(props, { emit }) {
     const filter = ref('ALL');
     const manualStatuses = ref([]);
@@ -628,6 +630,7 @@ const ResultView = {
     const langIssues = computed(() => props.rec?.result?.language_issues ?? null);
     const redFlags = computed(() => props.rec?.result?.red_flags || []);
     const incremental = computed(() => props.rec?.result?.incremental || null);
+    const feedbackCount = computed(() => props.rec?.result?.feedback_rules_count || 0);
     const recheck = computed(() => props.rec?.result?.recheck || null);
     const hasPdf = computed(() => (props.rec?.file_refs || []).some(r => r.type === 'pdf'));
     const rectCounts = computed(() => {
@@ -696,7 +699,7 @@ const ResultView = {
     ];
     function pageNums(text) { return extractPageNumbers(text); }
     return {
-      filter, items, shown, issues, langIssues, redFlags, redFlagOpen, incremental, recheck, hasPdf, rectCounts, stdBox, stdHtml, copyStdHtml, copySuggested, s, md, cards, filters,
+      filter, items, shown, issues, langIssues, redFlags, redFlagOpen, incremental, feedbackCount, recheck, hasPdf, rectCounts, stdBox, stdHtml, copyStdHtml, copySuggested, s, md, cards, filters,
       STATUS, MANUAL_OPTS, RECTIFY_STATUS, manualStatuses, onManualChange, reviewed, dirty, saving, reportReady, changedCount, confirmReview, pageNums,
     };
   },
@@ -709,8 +712,10 @@ const app = createApp({
       { k: 'manual', icon: 'file-text', label: '说明书检查', group: 'work' },
       { k: 'label', icon: 'tag', label: '标签检查', group: 'work' },
       { k: 'consistency', icon: 'link', label: '跨载体稽核', group: 'work' },
+      { k: 'visual', icon: 'scan', label: 'VLM 视觉审图', group: 'work' },
       { k: 'orders', icon: 'clipboard', label: '单号管理', group: 'work' },
       { k: 'standards', icon: 'book', label: '标准库', group: 'sys' },
+      { k: 'feedback', icon: 'lightbulb', label: '判标先例库', group: 'sys' },
       { k: 'prompts', icon: 'sliders', label: '提示词', group: 'sys' },
       { k: 'settings', icon: 'settings', label: 'API 配置', group: 'sys' },
       { k: 'history', icon: 'clock', label: '历史记录', group: 'sys' },
@@ -1743,6 +1748,304 @@ const app = createApp({
       }
     }
 
+    // ---------- VLM 视觉专项审图 ----------
+    const VISUAL_DIMS = [
+      { k: 'nameplate', label: '铭牌/警告贴纸实图识读', desc: '反光/蚀刻/弧面文字与印刷清晰度风险' },
+      { k: 'pictogram', label: '必备安全象形图核查', desc: 'ISO 7010 M002 / W001 / WEEE / 电池回收标' },
+      { k: 'mark_geometry', label: '法规标志几何外观初筛', desc: 'CE / UKCA 拉伸压扁缺笔或字体异常' },
+      { k: 'figure_ref', label: '图文编号一致性核查', desc: '爆炸图/安装图标注编号 vs 正文引用步骤' },
+    ];
+    const VISUAL_DIM_MAP = Object.fromEntries(VISUAL_DIMS.map(d => [d.k, d.label]));
+    const VISUAL_STATUS = {
+      PASS: { label: '符合', cls: 'bg-emerald-50 text-emerald-800 border-emerald-200 dark-badge-pass', dot: 'bg-emerald-600' },
+      FAIL: { label: '缺失/不符', cls: 'bg-red-50 text-red-700 border-red-200 dark-badge-fail', dot: 'bg-red-600' },
+      WARNING: { label: '风险提示', cls: 'bg-amber-50 text-amber-800 border-amber-200 dark-badge-partial', dot: 'bg-amber-500' },
+      MANUAL_VERIFY: { label: '需人工实测', cls: 'bg-blue-50/70 text-blue-800 border-blue-200', dot: 'bg-blue-600' },
+    };
+    const visForm = reactive({
+      order_no: '', project: '', files: [],
+      dimensions: ['nameplate', 'pictogram', 'mark_geometry', 'figure_ref'],
+      reference_text: '', uploading: false, loading: false, error: '', result: null, dragging: false,
+    });
+    const visAudits = ref([]);
+    const visQuery = ref('');
+    const loadVisAudits = () => safe(async () => {
+      visAudits.value = await api('/api/visual/audits?q=' + encodeURIComponent(visQuery.value));
+    });
+    const openVisAudit = a => safe(async () => {
+      visForm.result = await api(`/api/visual/audits/${a.id}`);
+      visForm.error = '';
+    });
+    const delVisAudit = a => confirm('确定删除这条 VLM 视觉审图记录吗？') && safe(async () => {
+      await api(`/api/visual/audits/${a.id}`, { method: 'DELETE' });
+      if (visForm.result?.id === a.id) visForm.result = null;
+      await loadVisAudits();
+      toast('已删除审图记录');
+    });
+    function onVisDrop(e) { visForm.dragging = false; uploadTo(visForm, e.dataTransfer.files); }
+    function onVisPick(e) { uploadTo(visForm, e.target.files); e.target.value = ''; }
+    function toggleVisDim(k) {
+      const idx = visForm.dimensions.indexOf(k);
+      if (idx === -1) visForm.dimensions.push(k);
+      else if (visForm.dimensions.length > 1) visForm.dimensions.splice(idx, 1);
+    }
+    const visFindings = computed(() => visForm.result?.result?.findings || []);
+    const visCounts = computed(() => {
+      const fs = visFindings.value;
+      return {
+        total: fs.length,
+        pass: fs.filter(x => x.status === 'PASS').length,
+        fail: fs.filter(x => x.status === 'FAIL').length,
+        warning: fs.filter(x => x.status === 'WARNING').length,
+        manual: fs.filter(x => x.status === 'MANUAL_VERIFY').length,
+      };
+    });
+    const visGrouped = computed(() => {
+      const groups = [];
+      for (const d of VISUAL_DIMS) {
+        const list = visFindings.value.filter(x => x.dimension === d.k);
+        if (list.length) groups.push({ ...d, items: list });
+      }
+      return groups;
+    });
+    async function runVisualAudit() {
+      if (!activeCfg.value || !activeCfg.value.model) return toast('请先在【API 设置】中配置接口并选择视觉模型', 'err');
+      if (isDeepSeekTextOnly.value) {
+        visForm.error = 'VLM 视觉审图需要多模态视觉模型，请先在顶栏切换支持视觉的模型（如通过 Magpie 路由的 Gemini / GPT-4o / Claude）';
+        return toast(visForm.error, 'err');
+      }
+      if (!visForm.files.length) return toast('请先上传铭牌/贴纸图片或含图解/图标的 PDF 文件', 'err');
+      const totalUnits = visForm.files.reduce((n, f) => n + (f.type === 'pdf' ? (rangeInfo(f).count || 0) : 1), 0);
+      if (totalUnits > 8) return toast(`VLM 高清审图单次最多 8 页/张图（当前 ${totalUnits}），请缩小页码范围`, 'err');
+      visForm.loading = true;
+      visForm.error = '';
+      try {
+        const d = await api('/api/visual/audit', {
+          method: 'POST',
+          body: {
+            order_no: visForm.order_no.trim(),
+            project: visForm.project.trim(),
+            dimensions: [...visForm.dimensions],
+            reference_text: visForm.reference_text || '',
+            files: visForm.files.map(f => ({ id: f.id, range: f.range || '' })),
+          },
+        });
+        visForm.result = d;
+        await loadVisAudits();
+        toast(`视觉审图完成：发现 ${d.fail_count || 0} 项缺失，${d.manual_verify_count || 0} 项需人工实测`);
+      } catch (e) {
+        visForm.error = e.message;
+        toast(e.message, 'err');
+      }
+      visForm.loading = false;
+    }
+    async function copyVisMarkdown() {
+      const a = visForm.result;
+      const fs = a?.result?.findings || [];
+      if (!fs.length) return toast('暂无可复制的审图结果', 'err');
+      const lines = [
+        `### VLM 专项视觉合规审图（单号：${a.order_no || '-'} | 样品：${a.project || '-'}）`,
+        '',
+        '| 维度 | 检查项 | 判定 | 位置 | 观察与物理尺寸提示 | 建议 |',
+        '|---|---|---|---|---|---|',
+      ];
+      for (const f of fs) {
+        const dim = VISUAL_DIM_MAP[f.dimension] || f.dimension;
+        const st = VISUAL_STATUS[f.status]?.label || f.status;
+        const obs = [f.detail, f.physical_size_note].filter(Boolean).join(' ').replace(/\|/g, '/').replace(/\n/g, ' ');
+        lines.push(`| ${dim} | ${(f.item || '').replace(/\|/g, '/')} | ${st} | ${(f.location || '').replace(/\|/g, '/')} | ${obs} | ${(f.suggestion || '').replace(/\|/g, '/')} |`);
+      }
+      try {
+        await navigator.clipboard.writeText(lines.join('\n'));
+        toast('已复制 Markdown 审图报告');
+      } catch (e) { toast('复制失败，请手动复制', 'err'); }
+    }
+
+    // ---------- 实验室尺度“人工纠偏 Few-Shot 记忆库” ----------
+    const fbRules = ref([]);
+    const fbQuery = ref('');
+    const fbStdFilter = ref('');
+    const fbCatFilter = ref('');
+    const fbModal = ref(null);
+    const loadFbRules = () => safe(async () => {
+      const p = new URLSearchParams();
+      if (fbQuery.value.trim()) p.set('q', fbQuery.value.trim());
+      if (fbStdFilter.value.trim()) p.set('standard_name', fbStdFilter.value.trim());
+      if (fbCatFilter.value) p.set('category', fbCatFilter.value);
+      fbRules.value = await api('/api/feedback-rules' + (p.toString() ? '?' + p.toString() : ''));
+    });
+    function openFbModal(r = null) {
+      fbModal.value = r ? { ...r } : {
+        id: null, standard_name: '*', category: 'all', clause_pattern: '',
+        ai_misjudgment: '', lab_rule: '', expected_tendency: 'GUIDANCE', enabled: true,
+      };
+    }
+    function openSaveRuleFromResult({ rec, item, manualStatus }) {
+      const st = manualStatus || item.manual_status || item.status;
+      fbModal.value = {
+        id: null,
+        standard_name: rec.standard_name || '*',
+        category: rec.category || 'manual',
+        clause_pattern: item.clause || '',
+        ai_misjudgment: item.status !== st ? `AI 原判 ${item.status}（${(item.gap_analysis || '').slice(0, 60)}）` : '',
+        lab_rule: item.gap_analysis && item.status !== st
+          ? `经人工复核改判为 ${st}：请结合实验室尺度核实（原说明：${item.gap_analysis.slice(0, 80)}）`
+          : '',
+        expected_tendency: ['PASS', 'FAIL', 'PARTIAL', 'NA'].includes(st) ? st : 'GUIDANCE',
+        enabled: true,
+      };
+    }
+    const saveFbRule = () => safe(async () => {
+      const f = fbModal.value;
+      if (!f || !f.lab_rule.trim()) return toast('请填写实验室判标尺度与理由', 'err');
+      const body = {
+        standard_name: f.standard_name || '*',
+        category: f.category || 'all',
+        clause_pattern: f.clause_pattern || '',
+        ai_misjudgment: f.ai_misjudgment || '',
+        lab_rule: f.lab_rule.trim(),
+        expected_tendency: f.expected_tendency || 'GUIDANCE',
+        enabled: !!f.enabled,
+      };
+      if (f.id) {
+        await api(`/api/feedback-rules/${f.id}`, { method: 'PUT', body });
+        toast('判标先例已更新');
+      } else {
+        await api('/api/feedback-rules', { method: 'POST', body });
+        toast('已存入实验室判标先例库，后续同类标准核查将自动参考');
+      }
+      fbModal.value = null;
+      await loadFbRules();
+    });
+    const toggleFbRule = r => safe(async () => {
+      const updated = await api(`/api/feedback-rules/${r.id}/toggle`, { method: 'PATCH' });
+      r.enabled = updated.enabled;
+      toast(updated.enabled ? '已启用该先例' : '已暂停该先例');
+    });
+    const delFbRule = r => confirm('确定删除这条实验室判标先例吗？') && safe(async () => {
+      await api(`/api/feedback-rules/${r.id}`, { method: 'DELETE' });
+      await loadFbRules();
+      toast('已删除判标先例');
+    });
+    async function importFbRulesJson(e) {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      await safe(async () => {
+        const txt = await file.text();
+        const parsed = JSON.parse(txt);
+        const rules = Array.isArray(parsed) ? parsed : (parsed.rules || []);
+        const d = await api('/api/feedback-rules/import', { method: 'POST', body: { rules } });
+        await loadFbRules();
+        toast(`导入完成：新增 ${d.added} 条，跳过重复/无效 ${d.skipped} 条`);
+      });
+    }
+
+    // ---------- 一键导入 8001 标准库快照 ----------
+    const imp8001 = reactive({
+      open: false, uploading: false, committing: false, error: '', sourceFormat: '',
+      documents: [], activeDocKey: '', clauseQuery: '', selectedKeys: [],
+      includeNotes: true, category: 'manual', code: '', note: '', mode: 'new',
+    });
+    function openImp8001() {
+      imp8001.open = true;
+      imp8001.error = '';
+      imp8001.category = stdTab.value || 'manual';
+      imp8001.documents = [];
+      imp8001.activeDocKey = '';
+      imp8001.clauseQuery = '';
+      imp8001.selectedKeys = [];
+      imp8001.code = '';
+      imp8001.note = '';
+      imp8001.mode = 'new';
+      imp8001.includeNotes = true;
+    }
+    const imp8001Doc = computed(() => imp8001.documents.find(d => d.doc_key === imp8001.activeDocKey) || null);
+    const imp8001FilteredClauses = computed(() => {
+      const doc = imp8001Doc.value;
+      if (!doc) return [];
+      const q = imp8001.clauseQuery.trim().toLowerCase();
+      if (!q) return doc.clauses || [];
+      return (doc.clauses || []).filter(c =>
+        (c.clause_no || '').toLowerCase().includes(q)
+        || (c.title || '').toLowerCase().includes(q)
+        || (c.content || '').toLowerCase().includes(q)
+      );
+    });
+    function selectImp8001Doc(docKey) {
+      imp8001.activeDocKey = docKey;
+      const doc = imp8001.documents.find(d => d.doc_key === docKey);
+      if (!doc) return;
+      imp8001.code = doc.display_name || doc.standard_code;
+      imp8001.selectedKeys = (doc.clauses || []).filter(c => c.auto_selected).map(c => c.clause_key);
+      imp8001.clauseQuery = '';
+    }
+    async function onImp8001FilePick(e) {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      imp8001.uploading = true;
+      imp8001.error = '';
+      try {
+        const fd = new FormData();
+        fd.append('file', file);
+        const d = await api('/api/standards/import-8001/preview', { method: 'POST', body: fd });
+        imp8001.sourceFormat = d.source_format || '';
+        imp8001.documents = d.documents || [];
+        const defDoc = imp8001.documents.find(x => x.is_default) || imp8001.documents[0];
+        if (defDoc) selectImp8001Doc(defDoc.doc_key);
+        toast(`快照解析成功：共 ${imp8001.documents.length} 份标准文档`);
+      } catch (err) {
+        imp8001.error = err.message;
+        toast(err.message, 'err');
+      }
+      imp8001.uploading = false;
+    }
+    function imp8001SelectAll() {
+      imp8001.selectedKeys = (imp8001Doc.value?.clauses || []).map(c => c.clause_key);
+    }
+    function imp8001SelectAuto() {
+      imp8001.selectedKeys = (imp8001Doc.value?.clauses || []).filter(c => c.auto_selected).map(c => c.clause_key);
+    }
+    function imp8001ClearSel() { imp8001.selectedKeys = []; }
+    function toggleImp8001Clause(key) {
+      const idx = imp8001.selectedKeys.indexOf(key);
+      if (idx === -1) imp8001.selectedKeys.push(key);
+      else imp8001.selectedKeys.splice(idx, 1);
+    }
+    async function commitImp8001() {
+      const doc = imp8001Doc.value;
+      if (!doc) return toast('请先上传并选择一份标准文档', 'err');
+      const chosen = (doc.clauses || []).filter(c => imp8001.selectedKeys.includes(c.clause_key));
+      if (!chosen.length) return toast('请至少勾选一条要导入的条款', 'err');
+      if (!imp8001.code.trim()) return toast('请输入目标标准名称/编号', 'err');
+      imp8001.committing = true;
+      imp8001.error = '';
+      try {
+        const res = await api('/api/standards/import-8001/commit', {
+          method: 'POST',
+          body: {
+            category: imp8001.category,
+            code: imp8001.code.trim(),
+            note: imp8001.note.trim(),
+            mode: imp8001.mode,
+            include_notes: !!imp8001.includeNotes,
+            clauses: chosen.map(c => ({
+              clause_no: c.clause_no, title: c.title, content: c.content, notes: c.notes || [],
+            })),
+          },
+        });
+        await loadStandards();
+        stdTab.value = imp8001.category;
+        imp8001.open = false;
+        toast(`已${res.mode_used === 'overwrite' ? '更新覆盖' : '新建'}标准“${res.code}”（共 ${res.clause_count} 条）`);
+      } catch (err) {
+        imp8001.error = err.message;
+        toast(err.message, 'err');
+      }
+      imp8001.committing = false;
+    }
+
     // ---------- 提示词 ----------
     const promptTab = ref('manual');
     const promptData = reactive({ manual: null, label: null });
@@ -1771,10 +2074,12 @@ const app = createApp({
       if (v === 'history') { histDetail.value = null; loadHistory(); }
       if (v === 'orders') { loadOrders(); }
       if (v === 'consistency') { loadConAudits(); }
+      if (v === 'visual') { loadVisAudits(); }
+      if (v === 'feedback') { loadFbRules(); }
     });
 
     onMounted(async () => {
-      loadConfigs(); loadStandards(); loadOrders(); loadConAudits(); loadPrompt('manual'); loadPrompt('label');
+      loadConfigs(); loadStandards(); loadOrders(); loadConAudits(); loadVisAudits(); loadFbRules(); loadPrompt('manual'); loadPrompt('label');
       await loadUpdateStatus();
       if (updateState.auto_check) {
         setTimeout(() => checkUpdate(true), 2000);
@@ -1786,6 +2091,8 @@ const app = createApp({
       configs, activeCfg, isDeepSeekTextOnly, activate, modelOpen, modelQuery, filteredModels, selectModel, openModel, refreshing, refreshModels,
       testResults, testCfg, cfgForm, editCfg, applyDeepSeekPreset, saveCfg, delCfg,
       standards, stdTab, stdQuery, stdList, stdForm, editStd, saveStd, copyStd, delStd,
+      imp8001, imp8001Doc, imp8001FilteredClauses, openImp8001, onImp8001FilePick, selectImp8001Doc,
+      imp8001SelectAll, imp8001SelectAuto, imp8001ClearSel, toggleImp8001Clause, commitImp8001,
       wb, cw, detectProductProfile, stdOptions, addStandardRow, removeStandardRow, matchedOrder, onOrderInput, onDrop, onPick, rangeInfo, toggleFileLang, imageCount, hasImageOnlyFiles,
       fileIcon, fileDesc, fmtSize, runCheck, abortJob, retryFailedBatches, fmtTime,
       orders, orderQuery, orderDetail, orderTab, activeRoundId, orderRounds, activeRound, baseRound, basePendingIssues, orderEdit, rc,
@@ -1794,6 +2101,9 @@ const app = createApp({
       loadOrders, openOrder, saveOrderMeta, delOrder, goInitialCheck, onRcDrop, onRcPick, runRecheck, onOrderRoundUpdated, orderCatBadge,
       CARRIER_ROLES, CARRIER_ROLE_MAP, CON_STATUS, conForm, conAudits, conQuery, conHasUnbackedImage, conRows, conCounts, conFilteredRows,
       loadConAudits, openConAudit, delConAudit, addCarrier, removeCarrier, onCarrierPick, toggleCarrierLang, runConsistencyAudit, copyConMarkdown,
+      VISUAL_DIMS, VISUAL_DIM_MAP, VISUAL_STATUS, visForm, visAudits, visQuery, visFindings, visCounts, visGrouped,
+      loadVisAudits, openVisAudit, delVisAudit, onVisDrop, onVisPick, toggleVisDim, runVisualAudit, copyVisMarkdown,
+      fbRules, fbQuery, fbStdFilter, fbCatFilter, fbModal, loadFbRules, openFbModal, openSaveRuleFromResult, saveFbRule, toggleFbRule, delFbRule, importFbRulesJson,
       pdfDrawer, openPdfPreview, switchPdfFile, stepPdfPage, onPdfImgError,
       chatDrawer, chatScroll, QUICK_QUESTIONS, openChatDrawer, clearChat, sendChat, onChatContentClick, renderChatMarkdown,
       emailModal, openEmailModal, rebuildEmail, copyEmailPlain, copyEmailHtml,

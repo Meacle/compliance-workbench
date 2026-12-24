@@ -205,6 +205,66 @@ CONSISTENCY_AUDIT_PROMPT = r"""你是一名资深的轻工产品第三方实验�
 }
 """
 
+VLM_VISUAL_AUDIT_PROMPT = r"""你是一名资深的轻工产品第三方实验室（SGS）视觉合规审图专家。你将收到客户提交的产品铭牌/警告贴纸照片，或包含爆炸图、安装图、安全图标的 PDF 高清页面截图。
+
+请仅针对用户勾选的专项核查维度执行视觉审图（若未限定则覆盖全部 4 项）：
+1. nameplate（铭牌/警告贴纸实图识读）：完整识读反光/金属蚀刻/弧面贴纸上的型号、电气/载重参数、警示信号词、制造商/地址及印刷模糊、掉色、反光遮挡风险。
+2. pictogram（必备安全象形图核查）：核查常见安全图标是否齐全、对比度与外框是否清晰（如 ISO 7010 M002 必读说明书蓝色小人、W001 通用警告三角、夹伤/挤压警告、WEEE 叉掉的垃圾桶、电池回收标等）。
+3. mark_geometry（法规标志几何外观初筛）：检查 CE / UKCA / 认证标志比例是否存在肉眼明显拉伸、压扁、缺笔、间距错误或非标准字体替换。
+4. figure_ref（图文编号一致性核查）：对比爆炸图/安装图上的可见标注编号（如 Fig. 3、A/B/1/2）与同页或用户提供的正文步骤引用编号，抓出“文字引用了编号 B 但图中缺失 B”或编号错位。
+
+【严苛防幻觉物理尺寸红线（绝对遵守）】
+- 对于无物理标尺参照的照片或截图，**严禁编造任何毫米（mm）级高度、线宽或面积数值**！
+- 凡涉及法规硬性物理尺寸要求（例如 `CE 标志高度 ≥ 5 mm`、`警告文字字高 ≥ 2.4 mm`、`象形图最小直径`），必须将该项 `status` 标为 `"MANUAL_VERIFY"`，并在 `physical_size_note` 中明确写出：`⚠️ 物理尺寸需实物卡尺或矢量源文件复核`。
+
+只输出一个 JSON 对象，不要输出解释文字或 Markdown 代码围栏：
+{
+  "summary": {
+    "overall_comment": "2-4句中文总结：点出最关键的视觉缺口、图标风险及必须人工实测复核的尺寸项",
+    "pass_count": 0,
+    "fail_count": 0,
+    "warning_count": 0,
+    "manual_verify_count": 0
+  },
+  "findings": [
+    {
+      "dimension": "nameplate | pictogram | mark_geometry | figure_ref 四选一",
+      "item": "具体检查项名称（如 ISO 7010 M002 必读说明书图标 / CE 标志几何比例）",
+      "status": "PASS | FAIL | WARNING | MANUAL_VERIFY 四选一",
+      "location": "来源文件名与页码或图片区域（如 铭牌右上角 / P.4 Fig.3）",
+      "detail": "客观视觉观察描述（含识读到的完整字符、缺失细节或编号差异）",
+      "physical_size_note": "若涉及毫米级物理尺寸要求，填 '⚠️ 物理尺寸需实物卡尺或矢量源文件复核'，否则留空",
+      "suggestion": "简明中文整改建议或人工复核动作"
+    }
+  ]
+}
+"""
+
+
+def format_feedback_rules_addon(rules: list[dict], max_item_chars: int = 360) -> str:
+    """将命中的实验室人工纠偏先例精简格式化并注入系统提示词，控制单条长度防上下文膨胀。"""
+    if not rules:
+        return ""
+    lines = [
+        "\n\n## 【实验室历史判标先例（高优先级参考）】",
+        "以下是本实验室测试工程师在同类标准/条款中确认的判标尺度与纠偏先例。遇相似条款时请优先遵守这些尺度（仍以标准原文为根本依据）：",
+    ]
+    for i, r in enumerate(rules, 1):
+        std = str(r.get("standard_name") or "*").strip()
+        cp = str(r.get("clause_pattern") or "通用").strip()
+        tend = str(r.get("expected_tendency") or "GUIDANCE").strip().upper()
+        mis = str(r.get("ai_misjudgment") or "").strip()
+        rule_txt = str(r.get("lab_rule") or "").strip()
+        body = f"[{std} | {cp} | 倾向:{tend}] "
+        if mis:
+            body += f"曾误判：{mis}；"
+        body += f"实验室尺度：{rule_txt}"
+        if len(body) > max_item_chars:
+            body = body[: max_item_chars - 1] + "…"
+        lines.append(f"{i}. {body}")
+    return "\n".join(lines)
+
+
 SAMPLE_STANDARDS = [
     {
         "code": "示例 - ISO 4210-2 说明书条款（格式演示）",

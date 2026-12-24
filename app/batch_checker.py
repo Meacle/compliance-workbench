@@ -109,6 +109,8 @@ class CheckJob:
     locked_items: list[dict] = field(default_factory=list)
     incremental_meta: dict | None = None
     recheck_target_clauses: list[str] = field(default_factory=list)
+    feedback_rules_count: int = 0
+    feedback_rule_ids: list[int] = field(default_factory=list)
 
     def public_batches(self) -> list[dict]:
         return [
@@ -243,6 +245,9 @@ def _persist_job_result(job: CheckJob, hist_out_fn):
         red_flag_check=job.red_flag_check,
     ) if done_batches else None
     merged = _merge_locked_items(merged, job)
+    if merged is not None and job.feedback_rules_count > 0:
+        merged["feedback_rules_count"] = job.feedback_rules_count
+        merged["feedback_rule_ids"] = job.feedback_rule_ids
     raw_all = "\n\n".join(
         f"--- 批次 {b['index'] + 1}: {b['label']} ---\n{b['raw']}" if len(job.batches) > 1 else b["raw"]
         for b in done_batches
@@ -274,6 +279,8 @@ def _persist_job_result(job: CheckJob, hist_out_fn):
         job.history_id = hid
         if job.page_cache:
             db.save_doc_pages(hid, job.page_cache)
+        if job.feedback_rule_ids:
+            db.increment_feedback_hits(job.feedback_rule_ids)
     else:
         db.execute(
             """UPDATE history SET result=?, raw=?, reasoning=?, fail_count=?, partial_count=?, total=?, duration=? WHERE id=?""",

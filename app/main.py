@@ -213,6 +213,69 @@ def delete_standard(sid: int):
     return {"ok": True}
 
 
+class Import8001ClauseIn(BaseModel):
+    clause_no: str = ""
+    title: str = ""
+    content: str = ""
+    notes: list[dict] = []
+
+
+class Import8001CommitIn(BaseModel):
+    category: str
+    code: str
+    note: str = ""
+    mode: str = "new"  # new | overwrite
+    include_notes: bool = True
+    clauses: list[Import8001ClauseIn]
+
+
+@app.post("/api/standards/import-8001/preview")
+async def preview_8001_snapshot(file: UploadFile = File(...)):
+    name = Path(file.filename or "snapshot.zip").name
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(400, "上传的文件为空")
+    if len(raw) > 80 * 1024 * 1024:
+        raise HTTPException(400, "快照文件过大（上限 80 MB）")
+    try:
+        return parsers.parse_8001_snapshot_bytes(name, raw)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/standards/import-8001/commit")
+def commit_8001_snapshot(body: Import8001CommitIn):
+    _check_cat(body.category)
+    code = (body.code or "").strip()
+    if not code:
+        raise HTTPException(400, "目标标准名称/编号不能为空")
+    if not body.clauses:
+        raise HTTPException(400, "请至少勾选一条要导入的条款")
+    content = parsers.format_imported_8001_clauses(
+        [c.model_dump() for c in body.clauses], include_notes=bool(body.include_notes)
+    )
+    if not content.strip():
+        raise HTTPException(400, "所选条款内容均为空，无法导入")
+    note = (body.note or "").strip() or f"自 8001 标准库快照导入（{len(body.clauses)} 条）"
+    ts = db.now()
+    if body.mode == "overwrite":
+        existing = db.one(
+            "SELECT id FROM standards WHERE code=? COLLATE NOCASE AND category=? ORDER BY id DESC LIMIT 1",
+            (code, body.category),
+        )
+        if existing:
+            db.execute(
+                "UPDATE standards SET code=?, content=?, note=?, updated_at=? WHERE id=?",
+                (code, content, note, ts, existing["id"]),
+            )
+            return {**_get_std(existing["id"]), "mode_used": "overwrite", "clause_count": len(body.clauses)}
+    sid = db.execute(
+        "INSERT INTO standards(code,category,content,note,created_at,updated_at) VALUES(?,?,?,?,?,?)",
+        (code, body.category, content, note, ts, ts),
+    )
+    return {**_get_std(sid), "mode_used": "new", "clause_count": len(body.clauses)}
+
+
 # ---------------- 提示词 ----------------
 
 class PromptIn(BaseModel):
@@ -516,6 +579,10 @@ def _prepare_check_context(body: CheckIn):
         sys_prompt += prompts.SPELLCHECK_ADDON
     if body.red_flag_check:
         sys_prompt += prompts.RED_FLAG_ADDON
+    matched_rules = db.match_feedback_rules(std_name, body.category, max_rules=12)
+    feedback_rule_ids = [int(r["id"]) for r in matched_rules if r.get("id")]
+    if matched_rules:
+        sys_prompt += prompts.format_feedback_rules_addon(matched_rules)
 
     proj = body.project.strip() or (prev.get("project") if prev else "")
     try:
@@ -537,12 +604,13 @@ def _prepare_check_context(body: CheckIn):
         "prev_block": prev_block, "multi_hint": multi_hint, "sys_prompt": sys_prompt,
         "page_cache": page_cache, "product_context": (body.product_context or "").strip(),
         "red_flag_check": bool(body.red_flag_check), "inc": inc,
+        "feedback_rules_count": len(feedback_rule_ids), "feedback_rule_ids": feedback_rule_ids,
     }
 
 
 @app.post("/api/check")
 def run_check(body: CheckIn):
-    """同步核查接口（向后兼容 V1，支持 v2.2 增量复核/红旗扫雷/产品配置上下文）。"""
+    """同步核查接口（向后兼容 V1，支持 v2.2 增量复核/红旗扫雷/产品配置上下文与 v2.3 先例注入）。"""
     ctx = _prepare_check_context(body)
     files, vision, cfg = ctx["files"], ctx["vision"], ctx["cfg"]
     prev = ctx["prev"]
@@ -626,6 +694,9 @@ def run_check(body: CheckIn):
             recheck_target_clauses=inc["recheck_clauses"],
         )
         result = batch_checker._merge_locked_items(result, dummy_job)
+    if result and ctx["feedback_rules_count"] > 0:
+        result["feedback_rules_count"] = ctx["feedback_rules_count"]
+        result["feedback_rule_ids"] = ctx["feedback_rule_ids"]
 
     s = result["summary"] if result else {}
     hid = db.execute(
@@ -642,6 +713,8 @@ def run_check(body: CheckIn):
          s.get("fail", 0), s.get("partial", 0), s.get("total", 0), round(time.time() - t0, 1), db.now()))
     if ctx["page_cache"]:
         db.save_doc_pages(hid, ctx["page_cache"])
+    if ctx["feedback_rule_ids"]:
+        db.increment_feedback_hits(ctx["feedback_rule_ids"])
     return _hist_out(db.one("SELECT * FROM history WHERE id=?", (hid,)))
 
 
@@ -686,6 +759,8 @@ def run_check_stream(body: CheckIn):
         locked_items=inc["locked_items"],
         incremental_meta=inc["meta"],
         recheck_target_clauses=inc["recheck_clauses"],
+        feedback_rules_count=ctx["feedback_rules_count"],
+        feedback_rule_ids=ctx["feedback_rule_ids"],
     )
     batch_checker.register_job(job)
     return StreamingResponse(
@@ -1024,6 +1099,314 @@ def export_consistency_audit(aid: int):
         media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         headers={"Content-Disposition": f"attachment; filename=consistency_audit.docx; filename*=UTF-8''{fname}"},
     )
+
+
+# ---------------- VLM 视觉专项审图 ----------------
+
+VISUAL_DIM_LABEL = {
+    "nameplate": "铭牌/警告贴纸实图识读",
+    "pictogram": "必备安全象形图核查",
+    "mark_geometry": "法规标志几何外观初筛",
+    "figure_ref": "图文编号一致性核查",
+}
+
+
+class VisualAuditIn(BaseModel):
+    order_no: str = ""
+    project: str = ""
+    files: list[FileSel]
+    dimensions: list[str] = ["nameplate", "pictogram", "mark_geometry", "figure_ref"]
+    reference_text: str = ""
+
+
+def _visual_out(r):
+    if not r:
+        return None
+    d = dict(r)
+    d["files"] = json.loads(d.get("files") or "[]")
+    d["dimensions"] = json.loads(d.get("dimensions") or "[]")
+    d["result"] = json.loads(d["result"]) if d.get("result") else None
+    d["reasoning"] = d.get("reasoning") or ""
+    return d
+
+
+@app.post("/api/visual/audit")
+def run_visual_audit(body: VisualAuditIn):
+    cfg = db.one("SELECT * FROM api_configs WHERE is_active=1")
+    if not cfg or not cfg.get("model"):
+        raise HTTPException(400, "请先在【API 设置】中添加并启用 API 配置并选择模型")
+    if llm.is_text_only_model(cfg.get("base_url", ""), cfg.get("model", ""), cfg):
+        raise HTTPException(
+            400,
+            "VLM 视觉审图需要多模态视觉模型，请先在顶栏切换支持视觉的模型（如通过 Magpie 路由的 Gemini / GPT-4o / Claude）",
+        )
+    if not body.files:
+        raise HTTPException(400, "请先上传铭牌/贴纸图片或包含图解/图标的 PDF 文件")
+    dims = [d for d in (body.dimensions or []) if d in VISUAL_DIM_LABEL] or list(VISUAL_DIM_LABEL.keys())
+
+    files = []
+    file_meta = []
+    for f in body.files:
+        p = _upload_path(f.id)
+        info = parsers.file_info(p)
+        files.append({"id": f.id, "path": p, "name": p.name, "range": f.range})
+        file_meta.append({"id": f.id, "name": p.name, "type": info["type"], "range": (f.range or "").strip()})
+
+    try:
+        parts, n_img = parsers.build_highres_visual_parts(files, dpi=190, max_side=2048, max_pages=8)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+    dim_lines = "\n".join(f"- {d}：{VISUAL_DIM_LABEL[d]}" for d in dims)
+    ref_txt = (body.reference_text or "").strip()
+    ref_block = f"\n\n【待核对正文步骤/引用编号（工程师提供）】\n{ref_txt}" if ref_txt else ""
+    header = (
+        f"# VLM 专项视觉合规审图任务\n"
+        f"- 单号：{body.order_no.strip() or '未填写'}\n"
+        f"- 样品/项目：{body.project.strip() or '未填写'}\n"
+        f"- 高清图像数量：{n_img} 张（长边 ≤ 2048px）\n"
+        f"- 本次勾选核查维度：\n{dim_lines}"
+        + ref_block
+    )
+    tail = (
+        "\n\n请严格按勾选的维度逐项检查上述高清图像；涉及毫米级物理尺寸要求且无物理标尺时必须标为 MANUAL_VERIFY 并写明 "
+        "“⚠️ 物理尺寸需实物卡尺或矢量源文件复核”，严禁编造尺寸数值。只输出系统提示要求的 JSON。"
+    )
+    user_content = [{"type": "text", "text": header}] + parts + [{"type": "text", "text": tail}]
+
+    t0 = time.time()
+    try:
+        raw, reasoning = llm.chat_with_reasoning(
+            cfg, cfg["model"],
+            [{"role": "system", "content": prompts.VLM_VISUAL_AUDIT_PROMPT}, {"role": "user", "content": user_content}],
+        )
+    except openai.OpenAIError as e:
+        raise HTTPException(502, llm.friendly_error(e))
+    if not raw.strip():
+        raise HTTPException(502, "模型返回了空内容，请重试或更换视觉模型")
+
+    parsed = llm.extract_generic_json(raw)
+    result = llm.normalize_visual_audit_result(parsed)
+    s = (result or {}).get("summary") or {}
+    aid = db.execute(
+        """INSERT INTO visual_audits(order_no,project,files,dimensions,reference_text,model,config_name,result,raw,reasoning,
+           pass_count,fail_count,warning_count,manual_verify_count,duration,created_at)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (
+            body.order_no.strip(), body.project.strip(),
+            json.dumps(file_meta, ensure_ascii=False),
+            json.dumps(dims, ensure_ascii=False),
+            ref_txt, cfg["model"], cfg["name"],
+            json.dumps(result, ensure_ascii=False) if result else None,
+            raw, reasoning,
+            s.get("pass_count", 0), s.get("fail_count", 0),
+            s.get("warning_count", 0), s.get("manual_verify_count", 0),
+            round(time.time() - t0, 1), db.now(),
+        ),
+    )
+    return _visual_out(db.one("SELECT * FROM visual_audits WHERE id=?", (aid,)))
+
+
+@app.get("/api/visual/audits")
+def list_visual_audits(q: str = ""):
+    like = f"%{q.strip()}%"
+    rows = db.query(
+        """SELECT id,order_no,project,files,dimensions,model,config_name,
+           pass_count,fail_count,warning_count,manual_verify_count,duration,created_at,
+           (result IS NULL) AS unstructured
+           FROM visual_audits
+           WHERE order_no LIKE ? OR project LIKE ? OR files LIKE ?
+           ORDER BY id DESC LIMIT 100""",
+        (like, like, like),
+    )
+    for r in rows:
+        r["files"] = json.loads(r.get("files") or "[]")
+        r["dimensions"] = json.loads(r.get("dimensions") or "[]")
+    return rows
+
+
+@app.get("/api/visual/audits/{aid}")
+def get_visual_audit(aid: int):
+    r = db.one("SELECT * FROM visual_audits WHERE id=?", (aid,))
+    if not r:
+        raise HTTPException(404, "视觉审图记录不存在")
+    return _visual_out(r)
+
+
+@app.delete("/api/visual/audits/{aid}")
+def delete_visual_audit(aid: int):
+    db.execute("DELETE FROM visual_audits WHERE id=?", (aid,))
+    return {"ok": True}
+
+
+@app.get("/api/visual/audits/{aid}/export")
+def export_visual_audit(aid: int):
+    r = db.one("SELECT * FROM visual_audits WHERE id=?", (aid,))
+    if not r:
+        raise HTTPException(404, "视觉审图记录不存在")
+    audit = _visual_out(r)
+    data = report.build_visual_report(audit)
+    fname = quote(report.visual_report_filename(audit))
+    return Response(
+        data,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": f"attachment; filename=visual_audit.docx; filename*=UTF-8''{fname}"},
+    )
+
+
+# ---------------- 实验室尺度“人工纠偏 Few-Shot 记忆库” ----------------
+
+class FeedbackRuleIn(BaseModel):
+    standard_name: str = "*"
+    category: str = "all"
+    clause_pattern: str = ""
+    ai_misjudgment: str = ""
+    lab_rule: str
+    expected_tendency: str = "GUIDANCE"
+    enabled: bool = True
+
+
+class FeedbackImportIn(BaseModel):
+    rules: list[FeedbackRuleIn] = []
+
+
+def _rule_out(r):
+    if not r:
+        return None
+    d = dict(r)
+    d["enabled"] = bool(d.get("enabled", 1))
+    d["hit_count"] = int(d.get("hit_count") or 0)
+    return d
+
+
+def _norm_rule_fields(body: FeedbackRuleIn) -> tuple:
+    cat = (body.category or "all").strip().lower()
+    if cat not in ("manual", "label", "all"):
+        raise HTTPException(400, "先例适用类别必须是 manual / label / all")
+    std_name = (body.standard_name or "*").strip() or "*"
+    lab_rule = (body.lab_rule or "").strip()
+    if not lab_rule:
+        raise HTTPException(400, "实验室判标尺度与理由不能为空")
+    tend = (body.expected_tendency or "GUIDANCE").strip().upper()
+    if tend not in ("PASS", "FAIL", "PARTIAL", "NA", "GUIDANCE"):
+        tend = "GUIDANCE"
+    return (
+        std_name, cat, (body.clause_pattern or "").strip(),
+        (body.ai_misjudgment or "").strip(), lab_rule, tend, 1 if body.enabled else 0,
+    )
+
+
+@app.get("/api/feedback-rules")
+def list_feedback_rules(q: str = "", standard_name: str = "", category: str = "", enabled: str = ""):
+    where = ["1=1"]
+    args: list = []
+    if q.strip():
+        like = f"%{q.strip()}%"
+        where.append("(standard_name LIKE ? OR clause_pattern LIKE ? OR ai_misjudgment LIKE ? OR lab_rule LIKE ?)")
+        args.extend([like, like, like, like])
+    if standard_name.strip():
+        where.append("standard_name LIKE ?")
+        args.append(f"%{standard_name.strip()}%")
+    if category.strip() in ("manual", "label", "all"):
+        where.append("category=?")
+        args.append(category.strip())
+    if enabled in ("0", "1"):
+        where.append("enabled=?")
+        args.append(int(enabled))
+    rows = db.query(
+        f"SELECT * FROM feedback_rules WHERE {' AND '.join(where)} ORDER BY enabled DESC, hit_count DESC, id DESC",
+        tuple(args),
+    )
+    return [_rule_out(r) for r in rows]
+
+
+@app.get("/api/feedback-rules/export")
+def export_feedback_rules():
+    rows = db.query("SELECT standard_name,category,clause_pattern,ai_misjudgment,lab_rule,expected_tendency,enabled FROM feedback_rules ORDER BY id ASC")
+    payload = {
+        "schema": "cw-feedback-rules-v1",
+        "exported_at": db.now(),
+        "rules": [{**r, "enabled": bool(r.get("enabled", 1))} for r in rows],
+    }
+    return JSONResponse(
+        content=payload,
+        headers={"Content-Disposition": 'attachment; filename="feedback_rules_export.json"'},
+    )
+
+
+@app.post("/api/feedback-rules/import")
+def import_feedback_rules(body: FeedbackImportIn):
+    existing_rows = db.query("SELECT standard_name, category, clause_pattern, lab_rule FROM feedback_rules")
+    seen = {
+        (
+            (r["standard_name"] or "").strip().lower(),
+            (r["category"] or "all").strip().lower(),
+            (r["clause_pattern"] or "").strip().lower(),
+            (r["lab_rule"] or "").strip(),
+        )
+        for r in existing_rows
+    }
+    added = 0
+    skipped = 0
+    ts = db.now()
+    for item in body.rules or []:
+        if not (item.lab_rule or "").strip():
+            skipped += 1
+            continue
+        vals = _norm_rule_fields(item)
+        key = (vals[0].lower(), vals[1], vals[2].lower(), vals[4])
+        if key in seen:
+            skipped += 1
+            continue
+        db.execute(
+            """INSERT INTO feedback_rules(standard_name,category,clause_pattern,ai_misjudgment,lab_rule,expected_tendency,enabled,hit_count,created_at,updated_at)
+               VALUES(?,?,?,?,?,?,?,0,?,?)""",
+            (*vals, ts, ts),
+        )
+        seen.add(key)
+        added += 1
+    return {"added": added, "skipped": skipped, "total": len(seen)}
+
+
+@app.post("/api/feedback-rules")
+def create_feedback_rule(body: FeedbackRuleIn):
+    vals = _norm_rule_fields(body)
+    ts = db.now()
+    rid = db.execute(
+        """INSERT INTO feedback_rules(standard_name,category,clause_pattern,ai_misjudgment,lab_rule,expected_tendency,enabled,hit_count,created_at,updated_at)
+           VALUES(?,?,?,?,?,?,?,0,?,?)""",
+        (*vals, ts, ts),
+    )
+    return _rule_out(db.one("SELECT * FROM feedback_rules WHERE id=?", (rid,)))
+
+
+@app.put("/api/feedback-rules/{rid}")
+def update_feedback_rule(rid: int, body: FeedbackRuleIn):
+    if not db.one("SELECT 1 FROM feedback_rules WHERE id=?", (rid,)):
+        raise HTTPException(404, "判标先例不存在")
+    vals = _norm_rule_fields(body)
+    db.execute(
+        """UPDATE feedback_rules SET standard_name=?,category=?,clause_pattern=?,ai_misjudgment=?,lab_rule=?,expected_tendency=?,enabled=?,updated_at=?
+           WHERE id=?""",
+        (*vals, db.now(), rid),
+    )
+    return _rule_out(db.one("SELECT * FROM feedback_rules WHERE id=?", (rid,)))
+
+
+@app.patch("/api/feedback-rules/{rid}/toggle")
+def toggle_feedback_rule(rid: int):
+    row = db.one("SELECT * FROM feedback_rules WHERE id=?", (rid,))
+    if not row:
+        raise HTTPException(404, "判标先例不存在")
+    new_val = 0 if row.get("enabled") else 1
+    db.execute("UPDATE feedback_rules SET enabled=?, updated_at=? WHERE id=?", (new_val, db.now(), rid))
+    return _rule_out(db.one("SELECT * FROM feedback_rules WHERE id=?", (rid,)))
+
+
+@app.delete("/api/feedback-rules/{rid}")
+def delete_feedback_rule(rid: int):
+    db.execute("DELETE FROM feedback_rules WHERE id=?", (rid,))
+    return {"ok": True}
 
 
 # ---------------- 单号管理 ----------------

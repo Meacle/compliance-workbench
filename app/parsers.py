@@ -700,3 +700,308 @@ def extract_profile_sample_text(files: list[dict], max_pages: int = 6, max_chars
     return "\n\n".join(chunks)
 
 
+def _to_highres_jpeg_b64(img: Image.Image, max_side: int = 2048, quality: int = 92) -> str:
+    if img.mode in ("RGBA", "LA", "P"):
+        bg = Image.new("RGB", img.size, (255, 255, 255))
+        if img.mode == "P":
+            img = img.convert("RGBA")
+        mask = img.split()[-1] if img.mode in ("RGBA", "LA") else None
+        bg.paste(img, mask=mask)
+        img = bg
+    elif img.mode != "RGB":
+        img = img.convert("RGB")
+    w, h = img.size
+    if max(w, h) > max_side:
+        scale = max_side / float(max(w, h))
+        img = img.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.LANCZOS)
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=quality)
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def build_highres_visual_parts(
+    files: list[dict], dpi: int = 190, max_side: int = 2048, max_pages: int = 8
+) -> tuple[list[dict], int]:
+    """VLM 专项视觉审图高清载荷构建（180~200 DPI，长边 <= 2048px，单次最多 8 页）。"""
+    dpi = max(120, min(220, int(dpi)))
+    parts: list[dict] = []
+    n_img = 0
+    total_visual_units = 0
+
+    for f in files:
+        path = Path(f["path"])
+        name = f["name"]
+        kind = kind_of(path)
+        if kind == "pdf":
+            with open_pdf(path) as d:
+                total = d.page_count
+                pages = parse_page_range(f.get("range"), total) if f.get("range") else list(range(1, total + 1))
+                total_visual_units += len(pages)
+                if total_visual_units > max_pages:
+                    raise ValueError(f"VLM 高清视觉审图单次最多支持 {max_pages} 页/张图（当前选择 {total_visual_units} 页），请缩小 PDF 页码范围")
+                for p in pages:
+                    page = d[p - 1]
+                    pix = page.get_pixmap(dpi=dpi, alpha=False)
+                    im = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+                    b64 = _to_highres_jpeg_b64(im, max_side=max_side)
+                    n_img += 1
+                    txt = (page.get_text() or "").strip()
+                    note = f"【高清图片 {n_img}】来源：{name} 第 {p} 页（{dpi} DPI 高清渲染）"
+                    if txt:
+                        note += f"\n（同页矢量参考文字，供核对图文编号：\n{txt[:2500]}\n）"
+                    parts.append({"type": "text", "text": note})
+                    parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
+        elif kind == "image":
+            total_visual_units += 1
+            if total_visual_units > max_pages:
+                raise ValueError(f"VLM 高清视觉审图单次最多支持 {max_pages} 页/张图（当前选择 {total_visual_units}）")
+            with Image.open(path) as im:
+                b64 = _to_highres_jpeg_b64(im, max_side=max_side)
+            n_img += 1
+            parts.append({"type": "text", "text": f"【高清图片 {n_img}】来源：铭牌/贴纸图片 {name}"})
+            parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
+        else:
+            raise ValueError(f"VLM 视觉审图仅支持图片（PNG/JPG/WEBP）或 PDF 文件，不支持：{name}")
+    if n_img == 0:
+        raise ValueError("未读取到可用于视觉审图的图片或 PDF 页面")
+    return parts, n_img
+
+
+MANUAL_LABEL_CLAUSE_RE = re.compile(
+    r"(marking|label|instruction|manual|warning|caution|packaging|identification|user\s+information"
+    r"|标志|标签|铭牌|说明书|使用说明|警示|警告|包装)",
+    re.I,
+)
+
+
+def _pick_first(d: dict, keys: tuple[str, ...], default=""):
+    for k in keys:
+        if k in d and d[k] is not None and str(d[k]).strip() != "":
+            return d[k]
+    return default
+
+
+def _validate_zip_member_safe(name: str):
+    """严格校验 ZIP 成员名，拦截任何 Zip-Slip 路径穿越攻击。"""
+    norm = name.replace("\\", "/")
+    if norm.startswith("/") or re.match(r"^[A-Za-z]:", norm):
+        raise ValueError(f"快照包包含绝对路径，已拒绝解析（疑似 Zip-Slip）：{name}")
+    parts = norm.split("/")
+    if ".." in parts:
+        raise ValueError(f"快照包包含非法上级目录引用（疑似 Zip-Slip）：{name}")
+
+
+def parse_8001_snapshot_bytes(filename: str, raw_bytes: bytes) -> dict:
+    """宽容解析 8001 (standard-diff-workbench v2.4.0) 导出的 .zip 快照包或 .json 清单。
+
+    仅读取 manifest.json，不落盘大体积 PDF，并严格拦截 Zip-Slip 路径穿越。
+    """
+    import json
+    import zipfile
+
+    ext = Path(filename or "").suffix.lower()
+    source_format = "json"
+    if ext == ".zip":
+        source_format = "zip"
+        try:
+            zf = zipfile.ZipFile(io.BytesIO(raw_bytes))
+        except Exception as e:
+            raise ValueError(f"无法打开 ZIP 快照包：{e}")
+        with zf:
+            manifest_name = None
+            for info in zf.infolist():
+                _validate_zip_member_safe(info.filename)
+                norm = info.filename.replace("\\", "/")
+                if norm.startswith("__MACOSX/") or info.is_dir():
+                    continue
+                if norm == "manifest.json" or (norm.count("/") == 1 and norm.endswith("/manifest.json")):
+                    if manifest_name is None or len(norm) < len(manifest_name):
+                        manifest_name = info.filename
+            if not manifest_name:
+                raise ValueError("ZIP 快照包内未找到 manifest.json 清单文件")
+            manifest_raw = zf.read(manifest_name).decode("utf-8-sig")
+    elif ext == ".json":
+        manifest_raw = raw_bytes.decode("utf-8-sig")
+    else:
+        raise ValueError("仅支持上传 8001 导出的 .zip 快照包或 .json 清单文件")
+
+    try:
+        manifest = json.loads(manifest_raw)
+    except Exception as e:
+        raise ValueError(f"manifest.json 不是合法的 JSON：{e}")
+    if not isinstance(manifest, dict):
+        raise ValueError("manifest.json 根节点必须是 JSON 对象")
+
+    docs_raw = manifest.get("library_documents")
+    if not isinstance(docs_raw, list):
+        docs_raw = manifest.get("documents")
+    if not isinstance(docs_raw, list):
+        docs_raw = []
+
+    flat_clauses_raw = manifest.get("library_clauses")
+    if not isinstance(flat_clauses_raw, list):
+        flat_clauses_raw = manifest.get("clauses")
+    if not isinstance(flat_clauses_raw, list):
+        flat_clauses_raw = []
+
+    flat_notes_raw = manifest.get("clause_notes")
+    if not isinstance(flat_notes_raw, list):
+        flat_notes_raw = manifest.get("notes")
+    if not isinstance(flat_notes_raw, list):
+        flat_notes_raw = []
+
+    # 按条款归组批注
+    notes_by_clause_id: dict[str, list[dict]] = {}
+    notes_by_doc_clause: dict[tuple[str, str], list[dict]] = {}
+    for n in flat_notes_raw:
+        if not isinstance(n, dict):
+            continue
+        txt = str(_pick_first(n, ("content", "text", "note", "comment"), "")).strip()
+        if not txt:
+            continue
+        ntype = str(_pick_first(n, ("note_type", "type", "category"), "批注")).strip()
+        item = {"type": ntype, "content": txt}
+        cid = _pick_first(n, ("clause_id", "library_clause_id"), "")
+        if cid != "":
+            notes_by_clause_id.setdefault(str(cid), []).append(item)
+        did = _pick_first(n, ("document_id", "doc_id", "standard_id"), "")
+        cno = str(_pick_first(n, ("clause_no", "number", "no"), "")).strip()
+        if did != "" and cno:
+            notes_by_doc_clause.setdefault((str(did), cno.lower()), []).append(item)
+
+    def _norm_clause(c: dict, doc_id_str: str) -> dict | None:
+        if not isinstance(c, dict):
+            return None
+        cno = str(_pick_first(c, ("clause_no", "number", "no"), "")).strip()
+        title = str(_pick_first(c, ("clause_title", "title", "heading"), "")).strip()
+        content = str(_pick_first(c, ("content", "text", "body"), "")).strip()
+        if not (cno or title or content):
+            return None
+        raw_cid = str(_pick_first(c, ("id", "clause_id"), ""))
+        c_notes = []
+        inline_notes = c.get("clause_notes") if isinstance(c.get("clause_notes"), list) else (
+            c.get("notes") if isinstance(c.get("notes"), list) else []
+        )
+        for n in inline_notes:
+            if isinstance(n, dict):
+                nt = str(_pick_first(n, ("content", "text", "note", "comment"), "")).strip()
+                if nt:
+                    c_notes.append({"type": str(_pick_first(n, ("note_type", "type", "category"), "批注")).strip(), "content": nt})
+            elif isinstance(n, str) and n.strip():
+                c_notes.append({"type": "批注", "content": n.strip()})
+        if raw_cid and raw_cid in notes_by_clause_id:
+            c_notes.extend(notes_by_clause_id[raw_cid])
+        if doc_id_str and cno and (doc_id_str, cno.lower()) in notes_by_doc_clause:
+            c_notes.extend(notes_by_doc_clause[(doc_id_str, cno.lower())])
+        # 去重
+        seen_n = set()
+        dedup_notes = []
+        for n in c_notes:
+            k = (n["type"], n["content"])
+            if k not in seen_n:
+                seen_n.add(k)
+                dedup_notes.append(n)
+        auto_sel = bool(MANUAL_LABEL_CLAUSE_RE.search(f"{cno} {title} {content}"))
+        return {
+            "clause_key": f"{doc_id_str}:{raw_cid or cno or title}",
+            "clause_no": cno,
+            "title": title,
+            "content": content,
+            "auto_selected": auto_sel,
+            "notes": dedup_notes,
+        }
+
+    # 若未提供文档列表但有扁平条款列表，自动兜底归为一个默认文档
+    if not docs_raw and flat_clauses_raw:
+        docs_raw = [{"id": "default", "standard_code": str(_pick_first(manifest, ("standard_code", "code"), "IMPORTED")), "version_label": str(_pick_first(manifest, ("version_label", "version"), "")), "is_default": True}]
+
+    documents = []
+    for idx, d in enumerate(docs_raw):
+        if not isinstance(d, dict):
+            continue
+        doc_id = str(_pick_first(d, ("id", "document_id", "doc_id"), f"doc-{idx}"))
+        code = str(_pick_first(d, ("standard_code", "code", "name"), f"STANDARD-{idx + 1}")).strip()
+        ver = str(_pick_first(d, ("version_label", "version"), "")).strip()
+        display_name = f"{code}:{ver}" if ver and ver not in code else code
+        is_default = bool(d.get("is_default") or d.get("is_latest") or d.get("default"))
+
+        doc_notes_raw = d.get("clause_notes") if isinstance(d.get("clause_notes"), list) else (
+            d.get("notes") if isinstance(d.get("notes"), list) else []
+        )
+        for n in doc_notes_raw:
+            if not isinstance(n, dict):
+                continue
+            txt = str(_pick_first(n, ("content", "text", "note", "comment"), "")).strip()
+            if not txt:
+                continue
+            ntype = str(_pick_first(n, ("note_type", "type", "category"), "批注")).strip()
+            item = {"type": ntype, "content": txt}
+            cid = _pick_first(n, ("clause_id", "library_clause_id"), "")
+            if cid != "":
+                notes_by_clause_id.setdefault(str(cid), []).append(item)
+            cno_n = str(_pick_first(n, ("clause_no", "number", "no"), "")).strip()
+            if cno_n:
+                notes_by_doc_clause.setdefault((doc_id, cno_n.lower()), []).append(item)
+
+        inline_clauses = d.get("library_clauses") if isinstance(d.get("library_clauses"), list) else (
+            d.get("clauses") if isinstance(d.get("clauses"), list) else []
+        )
+        matched_clauses = []
+        for c in inline_clauses:
+            nc = _norm_clause(c, doc_id)
+            if nc:
+                matched_clauses.append(nc)
+        if not matched_clauses and flat_clauses_raw:
+            for c in flat_clauses_raw:
+                if not isinstance(c, dict):
+                    continue
+                ref_id = str(_pick_first(c, ("document_id", "doc_id", "library_document_id", "standard_id"), ""))
+                ref_code = str(_pick_first(c, ("standard_code", "code"), "")).strip()
+                if (ref_id and ref_id == doc_id) or (not ref_id and ref_code and ref_code.lower() == code.lower()) or (len(docs_raw) == 1 and not ref_id):
+                    nc = _norm_clause(c, doc_id)
+                    if nc:
+                        matched_clauses.append(nc)
+
+        documents.append({
+            "doc_key": doc_id,
+            "standard_code": code,
+            "version_label": ver,
+            "display_name": display_name,
+            "is_default": is_default,
+            "total_clauses": len(matched_clauses),
+            "auto_selected_count": sum(1 for x in matched_clauses if x["auto_selected"]),
+            "clauses": matched_clauses,
+        })
+
+    if not documents:
+        raise ValueError("快照清单中未找到可用的标准文档（library_documents / documents 为空）")
+    return {"source_format": source_format, "documents": documents}
+
+
+def format_imported_8001_clauses(clauses: list[dict], include_notes: bool = True) -> str:
+    """将筛选后的 8001 条款与可选批注格式化为 8000 标准库原文文本。"""
+    blocks = []
+    for c in clauses or []:
+        cno = str(c.get("clause_no") or "").strip()
+        title = str(c.get("title") or "").strip()
+        content = str(c.get("content") or "").strip()
+        head = " ".join(filter(None, [cno, title])).strip()
+        parts = []
+        if head:
+            parts.append(head)
+        if content:
+            parts.append(content)
+        if include_notes and c.get("notes"):
+            note_lines = []
+            for n in c["notes"]:
+                if isinstance(n, dict) and str(n.get("content") or "").strip():
+                    nt = str(n.get("type") or "批注").strip()
+                    note_lines.append(f"  - [{nt}] {str(n['content']).strip()}")
+            if note_lines:
+                parts.append("【8001 实验室批注】\n" + "\n".join(note_lines))
+        if parts:
+            blocks.append("\n".join(parts))
+    return "\n\n".join(blocks)
+
+
+
